@@ -6,6 +6,8 @@
 #include <cmath>
 #include <seal/seal.h>
 #include <direct.h>
+#include <algorithm>
+#include <random>
 
 using namespace std;
 using namespace seal;
@@ -19,6 +21,100 @@ struct Movie {
     double popularity;
     double vote_average;
     double user_rating = 0.0; // 사용자가 평가한 점수, 기본값은 0 (평가 안 함)
+	double predicted_score = 0.0; // 예측된 점수, 기본값은 0
+};
+
+// User 구조체 정의
+struct User {
+    CKKSEncoder encoder;
+    Encryptor encryptor;
+    double scale;
+
+    User(shared_ptr<SEALContext> context, const PublicKey& pk)
+        : encoder(*context), encryptor(*context, pk), scale(pow(2.0, 40)) {
+    }
+
+    Ciphertext encrypt_dense_vector(const vector<double>& v_dense) {
+        Plaintext pt;
+        encoder.encode(v_dense, scale, pt);
+        Ciphertext ct;
+        encryptor.encrypt(pt, ct);
+        return ct;
+    }
+};
+
+// PSP (Private Service Provider) 구조체 정의
+struct PSP {
+    Decryptor decryptor;
+    CKKSEncoder encoder;
+
+    PSP(shared_ptr<SEALContext> context, const SecretKey& sk)
+        : decryptor(*context, sk), encoder(*context) {
+    }
+
+    vector<double> decrypt_result(const Ciphertext& ct) {
+        Plaintext pt;
+        decryptor.decrypt(ct, pt);
+        vector<double> decoded;
+        encoder.decode(pt, decoded);
+        return decoded;
+    }
+};
+
+// SP (Service Provider) 구조체 정의
+struct SP {
+    Evaluator evaluator;
+    CKKSEncoder encoder;
+    Encryptor encryptor;
+    double scale;
+    shared_ptr<SEALContext> context;
+
+    SP(shared_ptr<SEALContext> context, const PublicKey& pk)
+        : evaluator(*context), encoder(*context), encryptor(*context, pk), context(context), scale(pow(2.0, 40)) {
+    }
+
+    Ciphertext compute_encrypted_similarity(
+        const Ciphertext& enc_v_dense,
+        const vector<double>& target_dense,
+        const RelinKeys& relin_keys) {
+
+        Plaintext pt_item;
+        encoder.encode(target_dense, scale, pt_item);
+
+        Ciphertext enc_result;
+        evaluator.multiply_plain(enc_v_dense, pt_item, enc_result);
+        evaluator.relinearize_inplace(enc_result, relin_keys);
+        evaluator.rescale_to_next_inplace(enc_result);
+
+        return enc_result;
+    }
+
+    Ciphertext mask_and_send_to_psp(const Ciphertext& ct) {
+        vector<double> mask;
+        std::random_device rd;
+        std::mt19937 gen(rd());
+        std::uniform_real_distribution<> dis(-10.0, 10.0);
+        for (size_t i = 0; i < encoder.slot_count(); ++i)
+            mask.push_back(dis(gen));
+
+        Plaintext pt_mask;
+        encoder.encode(mask, ct.scale(), pt_mask);
+
+        evaluator.mod_switch_to_inplace(pt_mask, ct.parms_id());
+
+        Ciphertext masked_ct;
+        evaluator.add_plain(ct, pt_mask, masked_ct);
+        return masked_ct;
+    }
+
+
+    vector<size_t> filter_similar_users(const vector<double>& sims, double threshold) {
+        vector<size_t> indices;
+        for (size_t i = 0; i < sims.size(); ++i) {
+            if (sims[i] >= threshold) indices.push_back(i);
+        }
+        return indices;
+    }
 };
 
 // 큰따옴표로 감싸진 CSV 필드 파싱 함수
@@ -157,10 +253,88 @@ void print_rated_movies(const std::vector<Movie>& movies) {
     }
 }
 
+void recommend_packed_protocol(vector<Movie>& movies) {
+    cout << "\n===== [Private Recommendation Protocol 시작] =====\n";
+
+    EncryptionParameters parms(scheme_type::ckks);
+    parms.set_poly_modulus_degree(8192);
+    parms.set_coeff_modulus(CoeffModulus::Create(8192, { 60, 40, 40, 60 }));
+    auto context = make_shared<SEALContext>(parms);
+
+    KeyGenerator keygen(*context);
+    PublicKey public_key;
+    keygen.create_public_key(public_key);
+    SecretKey secret_key = keygen.secret_key();
+    RelinKeys relin_keys;
+    keygen.create_relin_keys(relin_keys);
+
+    SP sp(context, public_key);
+    User user(context, public_key);
+    PSP psp(context, secret_key);
+
+    vector<size_t> dense_indices;
+    vector<double> v_dense;
+    for (size_t i = 0; i < movies.size(); ++i) {
+        if (movies[i].user_rating > 0.0) {
+            dense_indices.push_back(i);
+            v_dense.push_back(movies[i].user_rating);
+        }
+    }
+    if (v_dense.empty()) {
+        cout << "사용자 평가 데이터가 없습니다.\n";
+        return;
+    }
+
+    Ciphertext enc_v_dense = user.encrypt_dense_vector(v_dense);
+
+    vector<double> similarity_vector(movies.size(), 0.0);
+
+    for (size_t i = 0; i < movies.size(); ++i) {
+        if (movies[i].user_rating > 0.0) continue;
+
+        vector<double> item_vec;
+        for (size_t j : dense_indices)
+            item_vec.push_back(movies[j].vote_average);
+
+        Ciphertext enc_sim = sp.compute_encrypted_similarity(enc_v_dense, item_vec, relin_keys);
+        Ciphertext masked = sp.mask_and_send_to_psp(enc_sim);
+
+        vector<double> sim_decrypted = psp.decrypt_result(masked);
+        double sim_score = accumulate(sim_decrypted.begin(), sim_decrypted.end(), 0.0);
+        similarity_vector[i] = sim_score;
+    }
+
+    double threshold = 10.0;
+    vector<size_t> similar_indices = sp.filter_similar_users(similarity_vector, threshold);
+
+    for (size_t i = 0; i < movies.size(); ++i) {
+        if (movies[i].user_rating > 0.0) continue;
+        if (find(similar_indices.begin(), similar_indices.end(), i) != similar_indices.end()) {
+            movies[i].predicted_score = similarity_vector[i];
+        }
+        else {
+            movies[i].predicted_score = 0.0;
+        }
+    }
+
+    sort(movies.begin(), movies.end(), [](const Movie& a, const Movie& b) {
+        return a.predicted_score > b.predicted_score;
+        });
+
+    cout << "\n===== 추천 영화 TOP 30 (암호 기반 계산 결과) =====\n";
+    int count = 0;
+    for (const auto& m : movies) {
+        if (m.user_rating > 0.0 || m.predicted_score <= 0.0) continue;
+        cout << m.title << " (예상 점수: " << m.predicted_score << ")\n";
+        if (++count >= 30) break;
+    }
+}
+
 int main() {
-    vector<Movie> movies = load_movies("output.csv");
+    vector<Movie> movies = load_movies("output1.csv");
     cout << "영화 수: " << movies.size() << endl;
     update_user_rating(movies);
     print_rated_movies(movies);
+    recommend_packed_protocol(movies);
     return 0;
 }
