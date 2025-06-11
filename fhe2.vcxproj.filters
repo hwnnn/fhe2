@@ -24,10 +24,22 @@
     <ClCompile Include="example.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
+    <ClCompile Include="movie_loader.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="unpacked_cf.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="packed_cf.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="csv.h">
       <Filter>include</Filter>
+    </ClInclude>
+    <ClInclude Include="movie_loader.hpp">
+      <Filter>소스 파일</Filter>
     </ClInclude>
   </ItemGroup>
 </Project>

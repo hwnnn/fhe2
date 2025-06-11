@@ -137,9 +137,13 @@
   <ItemGroup>
     <ClCompile Include="main.cpp" />
     <ClCompile Include="example.cpp" />
+    <ClCompile Include="movie_loader.cpp" />
+    <ClCompile Include="packed_cf.cpp" />
+    <ClCompile Include="unpacked_cf.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="csv.h" />
+    <ClInclude Include="movie_loader.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
