@@ -1,111 +1,174 @@
 #include "movie_loader.hpp"
+
 #include <iostream>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
-#include <cmath>
+#include <cctype>
+#include <utility>
+#include <stdexcept>
 
-std::vector<Movie> load_movies_with_dense_vector(const std::string& filename) {
-    std::vector<Movie> movies;
-    std::ifstream file(filename);
-    if (!file.is_open()) {
-        std::cerr << "파일 열기 실패: " << filename << std::endl;
+using namespace std;
+
+// 따옴표 CSV 한 줄 파싱
+static vector<string> parseQuotedCSVLine(const string& line)
+{
+    vector<string> tokens;
+    string current;
+    bool in_quotes = false;
+
+    for (size_t i = 0; i < line.size(); ++i)
+    {
+        char c = line[i];
+
+        if (c == '"')                       // 따옴표 토글
+        {
+            // "" 이스케이프 처리
+            if (in_quotes && i + 1 < line.size() && line[i + 1] == '"')
+            {
+                current += '"';
+                ++i;                       // 다음 따옴표 스킵
+            }
+            else
+            {
+                in_quotes = !in_quotes;
+            }
+        }
+        else if (c == ',' && !in_quotes)    // 필드 경계
+        {
+            tokens.push_back(current);
+            current.clear();
+        }
+        else
+        {
+            current += c;
+        }
+    }
+    tokens.push_back(current);              // 마지막 토큰
+    return tokens;
+}
+
+// 앞뒤 큰따옴표 제거
+static string stripQuotes(const string& s)
+{
+    size_t start = 0, end = s.size();
+    while (start < end && s[start] == '"') ++start;
+    while (end > start && s[end - 1] == '"') --end;
+    return s.substr(start, end - start);
+}
+
+// CSV → Movie 벡터 로드
+vector<Movie> load_movies_with_dense_vector(const string& filename)
+{
+    vector<Movie> movies;
+    ifstream file(filename);
+    if (!file.is_open())
+    {
+        cerr << "파일 열기 실패: " << filename << '\n';
         return movies;
     }
 
-    std::string header_line;
-    std::getline(file, header_line);  // 첫 줄 (헤더) 스킵
+    string header;
+    getline(file, header);  // 첫 줄(헤더) 스킵
 
-    std::string line;
-    while (std::getline(file, line)) {
-        std::stringstream ss(line);
-        std::string cell;
+    string line;
+    while (getline(file, line))
+    {
+        // 따옴표 처리 포함 파싱
+        vector<string> tk = parseQuotedCSVLine(line);
 
-        Movie m;
-        std::vector<std::string> tokens;
-
-        // Todo: overview에 ',' 포함된 것 고려하기.
-        while (std::getline(ss, cell, ',')) {
-            tokens.push_back(cell);
-        }
-
-        if (tokens.size() < 6) {
-            std::cerr << "잘못된 행 (열 부족): " << line << std::endl;
+        // 최소 6열(원본) + 임베딩 벡터 확인
+        if (tk.size() < 6)
+        {
+            cerr << "[경고] 열 부족, 행 스킵: " << line << '\n';
             continue;
         }
 
-        m.title = tokens[0];
-        m.original_language = tokens[1];
-        m.overview = tokens[2];
-        m.release_date = tokens[3];
-        m.popularity = std::stod(tokens[4]);
-        m.vote_average = std::stod(tokens[5]);
+        // 모든 셀 공통으로 앞뒤 따옴표 제거
+        for (string& t : tk) t = stripQuotes(t);
 
-        // dense vector 파싱
-        for (size_t i = 6; i < tokens.size(); ++i) {
-            try {
-                m.v_dense.push_back(std::stod(tokens[i]));
+        Movie m;
+        m.title = tk[0];
+        m.original_language = tk[1];
+        m.overview = tk[2];
+        m.release_date = tk[3];
+
+        try
+        {
+            m.popularity = stod(tk[4]);
+            m.vote_average = stod(tk[5]);
+        }
+        catch (const invalid_argument&)
+        {
+            cerr << "[경고] 숫자 변환 실패, 행 스킵: " << m.title << '\n';
+            continue;
+        }
+
+        // 임베딩 벡터 파싱
+        for (size_t i = 6; i < tk.size(); ++i)
+        {
+            try
+            {
+                m.v_dense.push_back(stod(tk[i]));
             }
-            catch (...) {
-                m.v_dense.push_back(0.0);  // 오류 시 기본값
+            catch (...)
+            {
+                m.v_dense.push_back(0.0);      // 실패 시 0.0
             }
         }
 
-        movies.push_back(m);
+        movies.emplace_back(move(m));
     }
-
     return movies;
 }
 
-// 사용자가 영화 제목을 입력하고, 해당 영화에 평점을 부여하는 함수
-void update_user_rating(std::vector<Movie>& movies) {
-    while (true) {
-        std::string input_title;
-        std::cout << "평가할 영화 제목을 입력하세요 (종료하려면 'q'): ";
-        std::getline(std::cin, input_title);
-
-        if (input_title == "q") break;
+// 사용자 평점 입력
+void update_user_rating(vector<Movie>& movies)
+{
+    std::cout << "\n[🎬 시청한 영화 평점 입력]\n";
+    while (true)
+    {
+        string title;
+        cout << "평가할 영화 제목 입력 (종료:q): ";
+        getline(cin, title);
+        if (title == "q") break;
 
         bool found = false;
-        for (auto& movie : movies) {
-            if (movie.title == input_title) {
-                std::cout << "평점 입력 (0~10): ";
-                double rating;
-                std::cin >> rating;
-                std::cin.ignore(); // flush newline
+        for (Movie& m : movies)
+        {
+            if (m.title == title)
+            {
+                double r;
+                cout << "평점(0~10): ";
+                cin >> r;
+                cin.ignore(numeric_limits<streamsize>::max(), '\n');
 
-                if (rating < 0 || rating > 10) {
-                    std::cout << "유효한 평점 범위를 입력하세요 (0~10).\n";
+                if (r < 0 || r > 10)
+                {
+                    cout << "  범위 오류! 0~10 사이 입력\n";
                     break;
                 }
-
-                movie.user_rating = rating;
-                std::cout << "'" << movie.title << "'에 " << rating << "점을 입력했습니다.\n";
+                m.user_rating = r;
+                cout << "  ✔ 입력 완료\n";
                 found = true;
                 break;
             }
         }
-
-        if (!found) {
-            std::cout << "해당 제목의 영화를 찾을 수 없습니다.\n";
-        }
+        if (!found) cout << "제목을 찾을 수 없습니다.\n";
     }
 }
 
-// 사용자가 평점을 입력한 영화들의 정보를 출력하는 함수
-void print_rated_movies(const std::vector<Movie>& movies) {
-    std::cout << "\n===== 사용자가 평가한 영화 목록 =====\n";
-    for (const auto& movie : movies) {
-        if (movie.user_rating > 0.0) {
-            std::cout << "제목: " << movie.title << "\n"
-                << "  언어: " << movie.original_language << "\n"
-                << "  개봉일: " << movie.release_date << "\n"
-                << "  인기: " << movie.popularity << "\n"
-                << "  평균 평점: " << movie.vote_average << "\n"
-                << "  사용자 평점: " << movie.user_rating << "\n"
-                << "  줄거리: " << (movie.overview.size() > 100 ? movie.overview.substr(0, 100) + "..." : movie.overview) << "\n"
-                << "-----------------------------------------\n";
+// 사용자 평점 영화 출력
+void print_rated_movies(const vector<Movie>& movies)
+{
+    cout << "\n===== 사용자가 평가한 영화 =====\n";
+    for (const Movie& m : movies)
+    {
+        if (m.user_rating > 0.0)
+        {
+            cout << "- " << m.title
+                << " (평점 " << m.user_rating << ")\n";
         }
     }
 }

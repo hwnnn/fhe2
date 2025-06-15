@@ -98,7 +98,7 @@ static void estimate_complexity(size_t n_movies, size_t d) {
 
 // 추천 알고리즘 실행
 void run_unpacked_recommendation(vector<Movie>& movies) {
-    cout << "\n[🔓 Unpacked Recommendation Protocol 실행 중...]\n";
+    cout << "\n[🔒 Unpacked Recommendation Protocol 실행 중...]\n";
 
     auto t1 = chrono::high_resolution_clock::now();
 
@@ -164,7 +164,10 @@ void run_unpacked_recommendation(vector<Movie>& movies) {
     int shown = 0;
     for (const auto& m : movies) {
         if (m.user_rating > 0.0 || m.predicted_score <= 0.0) continue;
-        cout << "- " << m.title << " (예측 점수: " << m.predicted_score << ")\n";
+        cout << "- " << m.title << " (예측 점수: " << m.predicted_score << ")\n"
+            << "출시 일자: " << m.release_date << "\n"
+            << "줄거리: " << (m.overview.size() > 200 ? m.overview.substr(0, 200) + "..." : m.overview) << "\n"
+            << "평균 평점: " << m.vote_average << "\n\n";
         if (++shown >= 30) break;
     }
 
