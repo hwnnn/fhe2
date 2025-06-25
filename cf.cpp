@@ -22,9 +22,12 @@ struct User {
     Ciphertext encrypt_vector_packed(const vector<vector<double>>& vecs) {
         vector<double> packed;
         size_t d = vecs[0].size();
-        for (size_t i = 0; i < vecs.size(); ++i)
-            for (size_t j = 0; j < d; ++j)
-                packed.push_back(vecs[i][j]);
+        for (const auto& vec : vecs)
+            packed.insert(packed.end(), vec.begin(), vec.end());
+
+        if (packed.size() > encoder.slot_count()) {
+            packed.resize(encoder.slot_count(), 0.0); // truncate or zero-pad
+        }
 
         Plaintext pt;
         encoder.encode(packed, scale, pt);
@@ -48,12 +51,14 @@ struct SP {
         const vector<vector<double>>& movie_vecs,
         const RelinKeys& relin_keys,
         const GaloisKeys& galois_keys) {
-        // pack all movie vectors
         vector<double> packed;
         size_t d = movie_vecs[0].size();
-        for (size_t i = 0; i < movie_vecs.size(); ++i)
-            for (size_t j = 0; j < d; ++j)
-                packed.push_back(movie_vecs[i][j]);
+        for (const auto& vec : movie_vecs)
+            packed.insert(packed.end(), vec.begin(), vec.end());
+
+        if (packed.size() > encoder.slot_count()) {
+            packed.resize(encoder.slot_count(), 0.0); // truncate or zero-pad
+        }
 
         Plaintext pt_movies;
         encoder.encode(packed, scale, pt_movies);
@@ -64,7 +69,6 @@ struct SP {
         evaluator.relinearize_inplace(mult, relin_keys);
         evaluator.rescale_to_next_inplace(mult);
 
-        // slot-wise sum: each dot product is over d dims
         for (size_t i = 1; i < d; i *= 2) {
             Ciphertext rotated;
             evaluator.rotate_vector(mult, i, galois_keys, rotated);
@@ -135,57 +139,54 @@ void run_recommendation(vector<Movie>& movies) {
     size_t d = movies[0].v_dense.size();
     vector<vector<double>> movie_vecs;
     vector<size_t> indices;
+    vector<vector<double>> rated_vectors;
 
-    // 사용자 벡터 평균 계산
-    vector<double> user_vec(d, 0.0);
-    int count = 0;
-    for (const auto& m : movies) {
-        if (m.user_rating > 0.0) {
-            for (size_t i = 0; i < d; ++i)
-                user_vec[i] += m.v_dense[i];
-            count++;
-        }
-    }
-    if (count == 0) {
-        cout << "[!] 사용자 평점이 없습니다.\n";
-        return;
-    }
-    for (double& v : user_vec) v /= count;
-
-    // movie 후보 수집 (user_rating 없는 것만)
     for (size_t i = 0; i < movies.size(); ++i) {
-        if (movies[i].user_rating == 0.0) {
+        if (movies[i].user_rating > 0.0) {
+            rated_vectors.push_back(movies[i].v_dense);
+        }
+        else {
             movie_vecs.push_back(movies[i].v_dense);
             indices.push_back(i);
         }
     }
 
-    // 암호화 및 유사도 계산
-    Ciphertext enc_user = user.encrypt_vector_packed(vector<vector<double>>{user_vec});
-    Ciphertext enc_sims = sp.compute_similarity_packed(enc_user, movie_vecs, relin_keys, galois_keys);
-
-    // 마스킹 추가
-    Ciphertext masked_sims = sp.mask_ciphertext(enc_sims, *context);
-
-    // 복호화 없이 유사도 정렬이 어려우므로 PSP에서 한번에 처리
-    vector<double> sim_scores = psp.decrypt_and_decode(masked_sims);
-
-    // 정렬 및 저장
-    for (size_t i = 0; i < indices.size(); ++i) {
-        if (i < sim_scores.size())
-            movies[indices[i]].predicted_score = sim_scores[i];
+    if (rated_vectors.empty()) {
+        cout << "[!] 사용자 평점이 없습니다.\n";
+        return;
     }
 
-    sort(movies.begin(), movies.end(), [](const Movie& a, const Movie& b) {
-        return a.predicted_score > b.predicted_score;
+    Ciphertext enc_rated_vectors = user.encrypt_vector_packed(rated_vectors);
+    vector<double> scalar(enc_rated_vectors.parms_id() == context->first_parms_id() ? d : d * rated_vectors.size(), 1.0 / static_cast<double>(rated_vectors.size()));
+    Plaintext pt_scalar;
+    user.encoder.encode(scalar, user.scale, pt_scalar);
+
+    Evaluator evaluator(*context);
+    evaluator.mod_switch_to_inplace(pt_scalar, enc_rated_vectors.parms_id());
+    evaluator.multiply_plain_inplace(enc_rated_vectors, pt_scalar);
+    evaluator.rescale_to_next_inplace(enc_rated_vectors);
+
+    Ciphertext enc_sims = sp.compute_similarity_packed(enc_rated_vectors, movie_vecs, relin_keys, galois_keys);
+    Ciphertext masked_sims = sp.mask_ciphertext(enc_sims, *context);
+
+    vector<double> sim_scores = psp.decrypt_and_decode(masked_sims);
+
+    const double THRESHOLD = 0.05;
+    vector<pair<size_t, double>> scored;
+    for (size_t i = 0; i < indices.size(); ++i) {
+        if (i < sim_scores.size() && sim_scores[i] >= THRESHOLD)
+            scored.emplace_back(indices[i], sim_scores[i]);
+    }
+
+    sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) {
+        return a.second > b.second;
         });
 
-    // 출력
-    cout << "\n[🎯 추천 결과 (상위 30개)]\n";
+    cout << "\n[🎯 유사한 영화 추천 결과: 상위 30개 (임계값 " << THRESHOLD << " 이상)]\n";
     int shown = 0;
-    for (const auto& m : movies) {
-        if (m.user_rating > 0.0 || m.predicted_score <= 0.0) continue;
-        cout << "- " << m.title << " (예측 점수: " << m.predicted_score << ")\n"
+    for (const auto& [idx, score] : scored) {
+        const auto& m = movies[idx];
+        cout << "- " << m.title << " (예측 점수: " << score << ")\n"
             << "출시 일자: " << m.release_date << "\n"
             << "줄거리: " << (m.overview.size() > 200 ? m.overview.substr(0, 200) + "..." : m.overview) << "\n"
             << "평균 평점: " << m.vote_average << "\n\n";
