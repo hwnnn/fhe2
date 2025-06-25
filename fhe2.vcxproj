@@ -138,8 +138,7 @@
     <ClCompile Include="main.cpp" />
     <ClCompile Include="example.cpp" />
     <ClCompile Include="movie_loader.cpp" />
-    <ClCompile Include="packed_cf.cpp" />
-    <ClCompile Include="unpacked_cf.cpp" />
+    <ClCompile Include="cf.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="csv.h" />
