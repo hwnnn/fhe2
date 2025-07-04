@@ -4,6 +4,7 @@
 #include <random>
 #include <numeric>
 #include <seal/seal.h>
+#include <execution>
 #include "movie_loader.hpp"
 
 using namespace std;
@@ -47,34 +48,25 @@ struct SP {
         : evaluator(*context), encoder(*context), scale(pow(2.0, 40)) {
     }
 
-    Ciphertext compute_similarity_packed(const Ciphertext& enc_user,
-        const vector<vector<double>>& movie_vecs,
+    Ciphertext compute_batched_dot_products(const Ciphertext& enc_user_vec,
+        const Ciphertext& enc_movies,
+        size_t d,
+        size_t num_movies,
         const RelinKeys& relin_keys,
         const GaloisKeys& galois_keys) {
-        vector<double> packed;
-        size_t d = movie_vecs[0].size();
-        for (const auto& vec : movie_vecs)
-            packed.insert(packed.end(), vec.begin(), vec.end());
+        Ciphertext prod;
+        evaluator.multiply(enc_user_vec, enc_movies, prod);
+        evaluator.relinearize_inplace(prod, relin_keys);
+        evaluator.rescale_to_next_inplace(prod);
 
-        if (packed.size() > encoder.slot_count()) {
-            packed.resize(encoder.slot_count(), 0.0); // truncate or zero-pad
-        }
-
-        Plaintext pt_movies;
-        encoder.encode(packed, scale, pt_movies);
-        evaluator.mod_switch_to_inplace(pt_movies, enc_user.parms_id());
-
-        Ciphertext mult;
-        evaluator.multiply_plain(enc_user, pt_movies, mult);
-        evaluator.relinearize_inplace(mult, relin_keys);
-        evaluator.rescale_to_next_inplace(mult);
-
-        for (size_t i = 1; i < d; i *= 2) {
+        // 각 영화 벡터마다 d 차원 내적 수행
+        for (size_t offset = 1; offset < d; offset *= 2) {
             Ciphertext rotated;
-            evaluator.rotate_vector(mult, i, galois_keys, rotated);
-            evaluator.add_inplace(mult, rotated);
+            evaluator.rotate_vector(prod, offset, galois_keys, rotated);
+            evaluator.add_inplace(prod, rotated);
         }
-        return mult;
+
+        return prod; // 각 영화의 내적이 d 간격으로 슬롯에 저장됨
     }
 
     Ciphertext mask_ciphertext(const Ciphertext& ct, const SEALContext& context) {
@@ -114,7 +106,7 @@ struct PSP {
 
 // ======================= 추천 실행 함수 =======================
 void run_recommendation(vector<Movie>& movies) {
-    cout << "\n[🔒 Packed Recommendation 실행 중...]\n";
+    cout << "\n[🔒 Packed Batch Recommendation 실행 중...]\n";
 
     auto t1 = chrono::high_resolution_clock::now();
 
@@ -156,17 +148,22 @@ void run_recommendation(vector<Movie>& movies) {
         return;
     }
 
-    Ciphertext enc_rated_vectors = user.encrypt_vector_packed(rated_vectors);
-    vector<double> scalar(enc_rated_vectors.parms_id() == context->first_parms_id() ? d : d * rated_vectors.size(), 1.0 / static_cast<double>(rated_vectors.size()));
+    Ciphertext enc_user = user.encrypt_vector_packed(rated_vectors);
+    vector<double> scalar(enc_user.parms_id() == context->first_parms_id() ? d : d * rated_vectors.size(), 1.0 / static_cast<double>(rated_vectors.size()));
     Plaintext pt_scalar;
     user.encoder.encode(scalar, user.scale, pt_scalar);
 
     Evaluator evaluator(*context);
-    evaluator.mod_switch_to_inplace(pt_scalar, enc_rated_vectors.parms_id());
-    evaluator.multiply_plain_inplace(enc_rated_vectors, pt_scalar);
-    evaluator.rescale_to_next_inplace(enc_rated_vectors);
+    evaluator.mod_switch_to_inplace(pt_scalar, enc_user.parms_id());
+    evaluator.multiply_plain_inplace(enc_user, pt_scalar);
+    evaluator.rescale_to_next_inplace(enc_user);
 
-    Ciphertext enc_sims = sp.compute_similarity_packed(enc_rated_vectors, movie_vecs, relin_keys, galois_keys);
+    // 영화 벡터들을 하나의 평탄화된 벡터로 구성
+    Ciphertext enc_movies = user.encrypt_vector_packed(movie_vecs);
+    evaluator.mod_switch_to_inplace(enc_movies, enc_user.parms_id());
+
+    // dot product를 한 번에 병렬 계산
+    Ciphertext enc_sims = sp.compute_batched_dot_products(enc_user, enc_movies, d, movie_vecs.size(), relin_keys, galois_keys);
     Ciphertext masked_sims = sp.mask_ciphertext(enc_sims, *context);
 
     vector<double> sim_scores = psp.decrypt_and_decode(masked_sims);
@@ -174,8 +171,9 @@ void run_recommendation(vector<Movie>& movies) {
     const double THRESHOLD = 0.05;
     vector<pair<size_t, double>> scored;
     for (size_t i = 0; i < indices.size(); ++i) {
-        if (i < sim_scores.size() && sim_scores[i] >= THRESHOLD)
-            scored.emplace_back(indices[i], sim_scores[i]);
+        double score = i * d < sim_scores.size() ? sim_scores[i * d] : 0.0;
+        if (score >= THRESHOLD)
+            scored.emplace_back(indices[i], score);
     }
 
     sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) {
@@ -196,5 +194,5 @@ void run_recommendation(vector<Movie>& movies) {
     auto t2 = chrono::high_resolution_clock::now();
     chrono::duration<double> elapsed = t2 - t1;
     cout << "\n[⏱️ 연산 소요 시간]: " << elapsed.count() << "초\n";
-    cout << "[⚙️  시간복잡도]: O(1×d + log d) packed vector dot products\n";
+    cout << "[⚙️  시간복잡도]: O(1 × d + log d + decrypt + filter) (batch packed dot products)\n";
 }
