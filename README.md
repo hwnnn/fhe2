@@ -142,4 +142,8 @@ g++ -std=c++17 *.cpp \
 
 ## 문제 해결
 
-트러블슈팅은 [trouble_shooting.md](/Users/jaehwan/Desktop/JaeHwan/workspace/fhe2/trouble_shooting.md)에서 확인할 수 있습니다.
+트러블슈팅은 [trouble_shooting.md](trouble_shooting.md)에서 확인할 수 있습니다.
+
+## 관련 링크
+
+[![Microsoft SEAL Repo Card](https://gh-card.dev/repos/microsoft/SEAL.svg)](https://github.com/microsoft/SEAL)
