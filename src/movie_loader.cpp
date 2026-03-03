@@ -118,7 +118,7 @@ vector<Movie> load_movies_with_dense_vector(const string& filename)
             }
         }
 
-        movies.emplace_back(move(m));
+        movies.emplace_back(std::move(m));
     }
     return movies;
 }
