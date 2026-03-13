@@ -1,0 +1,227 @@
+{
+  "shape": {
+    "rows": 10000,
+    "cols": 8
+  },
+  "columns": [
+    "id",
+    "original_language",
+    "overview",
+    "release_date",
+    "title",
+    "popularity",
+    "vote_average",
+    "vote_count"
+  ],
+  "missing_required_columns": [],
+  "column_quality": {
+    "title": {
+      "null_count": 0,
+      "blank_count": 0,
+      "null_like_count": 0,
+      "invalid_union_count": 0,
+      "invalid_union_ratio_pct": 0.0
+    },
+    "original_language": {
+      "null_count": 0,
+      "blank_count": 0,
+      "null_like_count": 0,
+      "invalid_union_count": 0,
+      "invalid_union_ratio_pct": 0.0
+    },
+    "overview": {
+      "null_count": 0,
+      "blank_count": 0,
+      "null_like_count": 0,
+      "invalid_union_count": 0,
+      "invalid_union_ratio_pct": 0.0
+    },
+    "release_date": {
+      "null_count": 2,
+      "blank_count": 0,
+      "null_like_count": 0,
+      "invalid_union_count": 2,
+      "invalid_union_ratio_pct": 0.02
+    },
+    "popularity": {
+      "null_count": 0,
+      "blank_count": 0,
+      "null_like_count": 0,
+      "invalid_union_count": 0,
+      "invalid_union_ratio_pct": 0.0
+    },
+    "vote_average": {
+      "null_count": 0,
+      "blank_count": 0,
+      "null_like_count": 0,
+      "invalid_union_count": 0,
+      "invalid_union_ratio_pct": 0.0
+    }
+  },
+  "text_quality_analysis": {
+    "checked_columns": [
+      "title",
+      "overview"
+    ],
+    "row_level": {
+      "control_char_rows": 3,
+      "garbled_rows": 0,
+      "either_issue_rows": 3
+    },
+    "by_column": {
+      "title": {
+        "control_char_count": 0,
+        "garbled_char_count": 0,
+        "control_char_samples": [],
+        "garbled_char_samples": []
+      },
+      "overview": {
+        "control_char_count": 3,
+        "garbled_char_count": 0,
+        "control_char_samples": [
+          "In 1982, André Bamberski learns about the death of his 14 year-old daughter, Kalinka, while she was on vacation with her mother and stepfather in Germany. Convi",
+          "Doug Harris is a loveable but socially awkward groom-to-be with a problem: he has no best man.  With less than two weeks to go until he marries the girl of his ",
+          "Like every summer, our friends, the Pics, Jacky and Laurette, Gatineau, recently divorced from Sopie, and Patrick Chirac, ever true to form, get together at the"
+        ],
+        "garbled_char_samples": []
+      }
+    }
+  },
+  "duplicate_analysis": {
+    "full_row_duplicates": 213,
+    "id_duplicates": 227,
+    "title_duplicates": 569,
+    "title_release_date_duplicates": 228
+  },
+  "numeric_title_analysis": {
+    "exists": true,
+    "numeric_only_count": 20,
+    "numeric_only_ratio_pct": 0.2,
+    "numeric_only_samples": [
+      "1917",
+      "1900",
+      "2046",
+      "42",
+      "300"
+    ]
+  },
+  "numeric_analysis": {
+    "popularity": {
+      "conversion_fail_count": 0,
+      "conversion_fail_ratio_pct": 0.0,
+      "valid_count": 10000,
+      "iqr_outlier_count": 739,
+      "describe": {
+        "min": 0.0075,
+        "q1": 2.3539250000000003,
+        "median": 4.0098,
+        "q3": 6.6242,
+        "max": 517.5425,
+        "mean": 5.86412887,
+        "std": 10.398990470493063
+      },
+      "iqr_outlier_ratio_pct": 7.39
+    },
+    "vote_average": {
+      "conversion_fail_count": 0,
+      "conversion_fail_ratio_pct": 0.0,
+      "valid_count": 10000,
+      "iqr_outlier_count": 0,
+      "describe": {
+        "min": 4.583,
+        "q1": 6.126,
+        "median": 6.669,
+        "q3": 7.2,
+        "max": 8.708,
+        "mean": 6.6524516,
+        "std": 0.7416410936952186
+      },
+      "iqr_outlier_ratio_pct": 0.0
+    }
+  },
+  "release_date_analysis": {
+    "exists": true,
+    "invalid_date_count": 2,
+    "invalid_date_ratio_pct": 0.02,
+    "future_date_count": 0,
+    "future_date_ratio_pct": 0.0,
+    "min_date": "1902-06-15",
+    "max_date": "2025-04-09"
+  },
+  "language_analysis": {
+    "exists": true,
+    "unique_count": 48,
+    "top_10": {
+      "en": 7902,
+      "fr": 647,
+      "it": 356,
+      "ja": 282,
+      "es": 183,
+      "de": 97,
+      "ko": 87,
+      "zh": 62,
+      "cn": 57,
+      "ru": 50
+    },
+    "rare_language_count_lt5": 25,
+    "rare_language_rows_lt5": 41
+  },
+  "text_length_analysis": {
+    "overview": {
+      "exists": true,
+      "mean_len": 266.7256,
+      "median_len": 237.0,
+      "p95_len": 498.0,
+      "max_len": 998,
+      "blank_count": 0
+    }
+  },
+  "cleaning_simulation": {
+    "input_rows": 10000,
+    "removed_rows": 229,
+    "remaining_rows": 9771,
+    "null_rows": 2,
+    "blank_rows": 0,
+    "null_like_rows": 0,
+    "control_char_rows": 3,
+    "garbled_text_rows": 0,
+    "invalid_release_date_rows": 2,
+    "numeric_only_title_rows": 0,
+    "duplicate_id_rows": 227,
+    "full_duplicate_rows": 213,
+    "numeric_outlier_rows": 0,
+    "numeric_outlier_rows_by_column": {
+      "popularity": 0,
+      "vote_average": 0
+    }
+  },
+  "post_clean_row_count": 9771,
+  "config": {
+    "required_columns": [
+      "title",
+      "original_language",
+      "overview",
+      "release_date",
+      "popularity",
+      "vote_average"
+    ],
+    "numeric_columns": [
+      "popularity",
+      "vote_average"
+    ],
+    "id_column": "id",
+    "title_column": "title",
+    "release_date_column": "release_date",
+    "language_column": "original_language",
+    "embedding_column": "overview"
+  },
+  "recommendations": [
+    "전처리에서는 필수값 누락, invalid `release_date`, `id` 중복, full-row 중복 229행을 제거하세요.",
+    "텍스트 제어문자 3행은 삭제하지 말고 공백 정규화로 처리하세요.",
+    "`id` 기준 중복 227행이 있어, 동일 id는 1건만 남기고 제거하세요.",
+    "`title+release_date` 기준 중복 228행이 있습니다. id가 다르면 별도 레코드 유지 여부를 정책으로 명시하세요.",
+    "`popularity` IQR 이상치 739건이 탐지되었습니다. 행 제거보다 로그 변환 또는 스케일링으로 처리하세요.",
+    "`release_date` 파싱 실패 2건은 제거 대상입니다.",
+    "`title` 숫자-only 행 20건이 있습니다. 실제 영화 제목 여부를 확인한 뒤 유지하세요."
+  ]
+}

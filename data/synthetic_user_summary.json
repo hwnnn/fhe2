@@ -1,0 +1,80 @@
+{
+  "source": "kaggle://arijit5122/tmdb-top-rated-movie-dataset/tmdb_top_rated_movies.csv",
+  "movie_vectors_path": "data/movie_vectors.csv",
+  "synthetic_profiles_path": "data/synthetic_user_profiles.csv",
+  "synthetic_ratings_path": "data/synthetic_user_ratings.csv",
+  "cleaning_report": {
+    "input_rows": 10000,
+    "removed_rows": 229,
+    "remaining_rows": 9771,
+    "null_rows": 2,
+    "blank_rows": 0,
+    "null_like_rows": 0,
+    "control_char_rows": 3,
+    "garbled_text_rows": 0,
+    "invalid_release_date_rows": 2,
+    "numeric_only_title_rows": 0,
+    "duplicate_id_rows": 227,
+    "full_duplicate_rows": 213,
+    "numeric_outlier_rows": 0,
+    "numeric_outlier_rows_by_column": {
+      "popularity": 0,
+      "vote_average": 0
+    }
+  },
+  "feature_stats": {
+    "onehot_dim": 48,
+    "embedding_dim": 768,
+    "numeric_dim": 2,
+    "total_dim": 818
+  },
+  "reduction": {
+    "requested_dim": 32,
+    "effective_dim": 32
+  },
+  "synthetic_generation": {
+    "movie_count": 9771,
+    "movie_vector_dim": 32,
+    "num_synthetic_users": 512,
+    "requested_num_taste_prototypes": 10,
+    "effective_num_taste_prototypes": 10,
+    "ratings_per_user": {
+      "min": 80,
+      "max": 150,
+      "mean": 115.369140625
+    },
+    "rating_range": {
+      "min": 0.006854873602245985,
+      "max": 0.9732390629266074,
+      "mean": 0.6377240626393698
+    },
+    "movie_coverage": {
+      "unique_movies_rated": 8782,
+      "coverage_ratio_pct": 89.88
+    },
+    "dominant_prototype_distribution": {
+      "0": 50,
+      "1": 66,
+      "2": 43,
+      "3": 48,
+      "4": 41,
+      "5": 52,
+      "6": 59,
+      "7": 51,
+      "8": 55,
+      "9": 47
+    },
+    "prototype_movie_cluster_sizes": {
+      "0": 281,
+      "1": 1326,
+      "2": 1318,
+      "3": 1334,
+      "4": 1312,
+      "5": 1095,
+      "6": 636,
+      "7": 1320,
+      "8": 802,
+      "9": 347
+    }
+  }
+}
