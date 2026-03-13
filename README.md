@@ -263,6 +263,59 @@ Windows:
 - selected neighbors: `32`
 - encrypted candidate limit: `300`
 
+## 예시 실행 결과
+
+마크다운만으로 완전히 동일한 터미널 UI를 재현하긴 어렵지만, 아래처럼 입력과 출력 예시를 코드 블록으로 넣으면 README에서도 충분히 비슷한 느낌을 줄 수 있습니다.
+
+입력 예시:
+
+- 평가한 영화: `The Shawshank Redemption`
+- 부여한 평점: `10`
+- 조건: `data/prepacked_offline_db.bin`이 이미 준비된 상태
+
+요약하면:
+
+> Input
+> `The Shawshank Redemption -> 10`
+>
+> Output
+> `The Color Purple`, `Emancipation`, `American Beauty` 등이 상위 추천으로 반환되고,
+> online latency는 대략 `2~3초대`로 측정됩니다.
+
+예시 로그:
+
+```text
+[Load] 오프라인 산출물을 읽는 중입니다.
+[Done] movie vectors: 9771
+[Done] synthetic users: 512
+[Done] vector dim: 32
+
+[Load] prepacked offline DB를 메모리에 올리는 중입니다.
+[Done] packed runtime warmup: 3.82975s
+
+[User] 시청한 영화 평점을 입력합니다.
+평가할 영화 제목 입력 (종료:q): The Shawshank Redemption
+평점(0~10): 10
+입력 완료: The Shawshank Redemption -> 10
+
+[Online] synthetic user 기반 추천을 시작합니다.
+[Info] active profile dim: 32
+[Info] synthetic users: 512 | selected neighbors: 32
+[Info] users per packed batch: 512
+[Info] packed DB cache: preloaded
+[Info] encrypted candidates: 300
+
+[Recommendation] 상위 추천 결과
+1. The Color Purple | final=0.690758 | cf=0.634969 | rerank=0.858122
+2. Emancipation | final=0.616609 | cf=0.534954 | rerank=0.861575
+3. American Beauty | final=0.592417 | cf=0.511912 | rerank=0.833935
+
+[Timing] similarity: 0.153365s
+[Timing] selection: 0.00706567s
+[Timing] aggregation: 2.59494s
+[Timing] total online latency: 2.75703s
+```
+
 ## 이 README를 읽은 뒤 바로 해보는 최소 경로
 
 1. Python 의존성 설치
