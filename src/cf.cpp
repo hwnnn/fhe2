@@ -1,219 +1,573 @@
-#include <iostream>
-#include <vector>
+#include "movie_loader.hpp"
+
+#include <algorithm>
 #include <chrono>
-#include <random>
+#include <cmath>
+#include <cstddef>
+#include <iostream>
 #include <numeric>
 #include <seal/seal.h>
-#include <execution>
-#include "movie_loader.hpp"
+#include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 using namespace std;
 using namespace seal;
 
-// ======================= 사용자 구조체 =======================
-struct User {
-    CKKSEncoder encoder;
-    Encryptor encryptor;
-    double scale;
+namespace {
 
-    User(shared_ptr<SEALContext> context, const PublicKey& pk)
-        : encoder(*context), encryptor(*context, pk), scale(pow(2.0, 40)) {
-    }
+constexpr size_t kTopNeighborCount = 32;
+constexpr size_t kEncryptedCandidateLimit = 400;
+constexpr size_t kPrintedRecommendationCount = 20;
+constexpr double kScale = 1073741824.0;  // 2^30
 
-    Ciphertext encrypt_vector_packed(const vector<vector<double>>& vecs) {
-        vector<double> packed;
-        size_t d = vecs[0].size();
-        for (const auto& vec : vecs)
-            packed.insert(packed.end(), vec.begin(), vec.end());
-
-        if (packed.size() > encoder.slot_count()) {
-            packed.resize(encoder.slot_count(), 0.0); // truncate or zero-pad
-        }
-
-        Plaintext pt;
-        encoder.encode(packed, scale, pt);
-        Ciphertext ct;
-        encryptor.encrypt(pt, ct);
-        return ct;
-    }
+struct PackedUserBatch {
+    vector<size_t> user_indices;
+    vector<Plaintext> profile_dimension_plains;
+    size_t active_user_count = 0;
 };
 
-// ======================= SP 구조체 =======================
-struct SP {
-    Evaluator evaluator;
-    CKKSEncoder encoder;
-    double scale;
-
-    SP(shared_ptr<SEALContext> context)
-        : evaluator(*context), encoder(*context), scale(pow(2.0, 40)) {
-    }
-
-    Ciphertext compute_batched_dot_products(const Ciphertext& enc_user_vec,
-        const Ciphertext& enc_movies,
-        size_t d,
-        size_t num_movies,
-        const RelinKeys& relin_keys,
-        const GaloisKeys& galois_keys) {
-        Ciphertext prod;
-        evaluator.multiply(enc_user_vec, enc_movies, prod);
-        evaluator.relinearize_inplace(prod, relin_keys);
-        evaluator.rescale_to_next_inplace(prod);
-
-        // 각 영화 벡터마다 d 차원 내적 수행
-        for (size_t offset = 1; offset < d; offset *= 2) {
-            Ciphertext rotated;
-            evaluator.rotate_vector(prod, offset, galois_keys, rotated);
-            evaluator.add_inplace(prod, rotated);
-        }
-
-        return prod; // 각 영화의 내적이 d 간격으로 슬롯에 저장됨
-    }
-
-    Ciphertext mask_ciphertext(const Ciphertext& ct, const SEALContext& context) {
-        vector<double> mask(encoder.slot_count(), 0.0);
-        random_device rd;
-        mt19937 gen(rd());
-        uniform_real_distribution<> dis(-5.0, 5.0);
-        for (double& val : mask) val = dis(gen);
-
-        Plaintext pt_mask;
-        encoder.encode(mask, ct.scale(), pt_mask);
-        evaluator.mod_switch_to_inplace(pt_mask, ct.parms_id());
-
-        Ciphertext masked;
-        evaluator.add_plain(ct, pt_mask, masked);
-        return masked;
-    }
+struct NeighborSelection {
+    vector<size_t> selected_user_indices;
+    vector<Ciphertext> encrypted_selection_masks;
 };
 
-// ======================= PSP 구조체 =======================
-struct PSP {
-    Decryptor decryptor;
-    CKKSEncoder encoder;
+double vector_norm(const vector<double>& values) {
+    double accum = 0.0;
+    for (double value : values) {
+        accum += value * value;
+    }
+    return std::sqrt(accum);
+}
 
-    PSP(shared_ptr<SEALContext> context, const SecretKey& sk)
-        : decryptor(*context, sk), encoder(*context) {
+vector<double> normalize_vector(const vector<double>& values) {
+    const double norm = vector_norm(values);
+    if (norm <= 0.0) {
+        return values;
     }
 
-    vector<double> decrypt_and_decode(const Ciphertext& ct) {
-        Plaintext pt;
-        decryptor.decrypt(ct, pt);
-        vector<double> result;
-        encoder.decode(pt, result);
-        return result;
+    vector<double> normalized(values.size(), 0.0);
+    for (size_t i = 0; i < values.size(); ++i) {
+        normalized[i] = values[i] / norm;
     }
-};
+    return normalized;
+}
 
-// ======================= 추천 실행 함수 =======================
-void run_recommendation(vector<Movie>& movies) {
-    cout << "\n[🔒 Packed Batch Recommendation 실행 중...]\n";
+double cosine_similarity(const vector<double>& lhs, const vector<double>& rhs) {
+    if (lhs.size() != rhs.size() || lhs.empty()) {
+        return 0.0;
+    }
 
-    // 전체 실행 시간 측정을 위한 시간 시작 기록
-    auto t1 = chrono::high_resolution_clock::now();
+    double dot = 0.0;
+    double lhs_norm = 0.0;
+    double rhs_norm = 0.0;
+    for (size_t i = 0; i < lhs.size(); ++i) {
+        dot += lhs[i] * rhs[i];
+        lhs_norm += lhs[i] * lhs[i];
+        rhs_norm += rhs[i] * rhs[i];
+    }
 
-    // SEAL 암호화 환경 초기화
-    // CKKS 방식의 암호화를 사용하기 위한 파라미터 객체 생성
-    EncryptionParameters parms(scheme_type::ckks);
-    // 폴리노미얼 차수 설정. slot 수는 대략 절반인 4196개.
-    parms.set_poly_modulus_degree(8192);
-    // 암호화 계수 모듈 설정. 레벨이 4단계이며, 각각의 bit 크기를 설정.
-    parms.set_coeff_modulus(CoeffModulus::Create(8192, { 60, 40, 40, 60 }));
-    // SEAL 연산에 필요한 컨텍스트를 생성.
-    auto context = make_shared<SEALContext>(parms);
+    if (lhs_norm <= 0.0 || rhs_norm <= 0.0) {
+        return 0.0;
+    }
+    return dot / (std::sqrt(lhs_norm) * std::sqrt(rhs_norm));
+}
 
-    // KEY 생성
-    KeyGenerator keygen(*context);
-    PublicKey pk;
-    keygen.create_public_key(pk);
-    SecretKey sk = keygen.secret_key();
-    // 곱셈 후 재선형화를 위한 키.
-    RelinKeys relin_keys;
-    keygen.create_relin_keys(relin_keys);
-    // 벡터 회전(Rotate) 연산을 위한 키.
-    GaloisKeys galois_keys;
-    keygen.create_galois_keys(galois_keys);
+size_t next_power_of_two(size_t value) {
+    size_t power = 1;
+    while (power < value) {
+        power <<= 1;
+    }
+    return power;
+}
 
-    // 객체 초기화
-    User user(context, pk);
-    SP sp(context);
-    PSP psp(context, sk);
-
-    size_t d = movies[0].v_dense.size();
-    vector<vector<double>> movie_vecs; // 사용자 평점이 없는 영화들의 벡터들
-    vector<size_t> indices; // 해당 영화의 원래 index
-    vector<vector<double>> rated_vectors; // 사용자가 평점을 남긴 영화들의 벡터들
-
-    // 모든 영화에 대해 사용자 평점 여부 확인
+vector<size_t> find_rated_movie_indices(const vector<Movie>& movies) {
+    vector<size_t> indices;
     for (size_t i = 0; i < movies.size(); ++i) {
-        if (movies[i].user_rating > 0.0) {
-            rated_vectors.push_back(movies[i].v_dense);
-        }
-        else {
-            movie_vecs.push_back(movies[i].v_dense);
+        if (movies[i].user_rating >= 0.0) {
             indices.push_back(i);
         }
     }
+    return indices;
+}
 
-    // 예외 처리
-    if (rated_vectors.empty()) {
-        cout << "[!] 사용자 평점이 없습니다.\n";
+vector<double> build_active_user_profile(const vector<Movie>& movies) {
+    const vector<size_t> rated_indices = find_rated_movie_indices(movies);
+    if (rated_indices.empty()) {
+        return {};
+    }
+
+    const size_t dim = movies[rated_indices.front()].v_dense.size();
+    vector<double> profile(dim, 0.0);
+    double total_weight = 0.0;
+
+    for (size_t movie_index : rated_indices) {
+        const Movie& movie = movies[movie_index];
+        const double weight = std::max(movie.user_rating / 10.0, 0.0);
+        if (weight <= 0.0) {
+            continue;
+        }
+
+        total_weight += weight;
+        for (size_t dim_index = 0; dim_index < dim; ++dim_index) {
+            profile[dim_index] += weight * movie.v_dense[dim_index];
+        }
+    }
+
+    if (total_weight <= 0.0) {
+        return {};
+    }
+
+    for (double& value : profile) {
+        value /= total_weight;
+    }
+    return normalize_vector(profile);
+}
+
+class UserClient {
+public:
+    UserClient(shared_ptr<SEALContext> context, const PublicKey& public_key)
+        : encoder_(*context), encryptor_(*context, public_key), slot_count_(encoder_.slot_count()) {}
+
+    vector<Ciphertext> encrypt_query_profile(const vector<double>& profile, size_t batch_size) {
+        vector<Ciphertext> encrypted_dimensions;
+        encrypted_dimensions.reserve(profile.size());
+
+        for (double value : profile) {
+            vector<double> packed(slot_count_, 0.0);
+            for (size_t i = 0; i < batch_size && i < slot_count_; ++i) {
+                packed[i] = value;
+            }
+
+            Plaintext plaintext;
+            encoder_.encode(packed, kScale, plaintext);
+            Ciphertext ciphertext;
+            encryptor_.encrypt(plaintext, ciphertext);
+            encrypted_dimensions.emplace_back(std::move(ciphertext));
+        }
+        return encrypted_dimensions;
+    }
+
+private:
+    CKKSEncoder encoder_;
+    Encryptor encryptor_;
+    size_t slot_count_;
+};
+
+class ServiceProvider {
+public:
+    explicit ServiceProvider(shared_ptr<SEALContext> context)
+        : context_(std::move(context)),
+          evaluator_(*context_),
+          encoder_(*context_),
+          slot_count_(encoder_.slot_count()) {}
+
+    size_t slot_count() const {
+        return slot_count_;
+    }
+
+    size_t batch_size(size_t synthetic_user_count) const {
+        return std::min(slot_count_, synthetic_user_count);
+    }
+
+    vector<PackedUserBatch> build_profile_batches(const OfflineDataset& dataset) {
+        if (dataset.synthetic_users.empty()) {
+            return {};
+        }
+
+        const size_t dim = dataset.synthetic_users.front().profile_vector.size();
+        const size_t users_per_batch = batch_size(dataset.synthetic_users.size());
+        vector<PackedUserBatch> batches;
+
+        for (size_t start = 0; start < dataset.synthetic_users.size(); start += users_per_batch) {
+            const size_t active_count = min(users_per_batch, dataset.synthetic_users.size() - start);
+            PackedUserBatch batch;
+            batch.active_user_count = active_count;
+            batch.user_indices.reserve(active_count);
+            batch.profile_dimension_plains.reserve(dim);
+
+            for (size_t i = 0; i < active_count; ++i) {
+                batch.user_indices.push_back(start + i);
+            }
+
+            for (size_t dim_index = 0; dim_index < dim; ++dim_index) {
+                vector<double> packed(slot_count_, 0.0);
+                for (size_t local_index = 0; local_index < active_count; ++local_index) {
+                    const SyntheticUserProfile& profile = dataset.synthetic_users[start + local_index];
+                    packed[local_index] = profile.profile_vector[dim_index];
+                }
+
+                Plaintext plaintext;
+                encoder_.encode(packed, kScale, plaintext);
+                batch.profile_dimension_plains.emplace_back(std::move(plaintext));
+            }
+
+            batches.emplace_back(std::move(batch));
+        }
+
+        return batches;
+    }
+
+    vector<Ciphertext> compute_encrypted_similarities(
+        const vector<Ciphertext>& encrypted_query_dimensions,
+        const vector<PackedUserBatch>& batches
+    ) {
+        vector<Ciphertext> similarity_batches;
+        similarity_batches.reserve(batches.size());
+
+        for (const PackedUserBatch& batch : batches) {
+            Ciphertext batch_scores;
+            bool initialized = false;
+
+            for (size_t dim_index = 0; dim_index < encrypted_query_dimensions.size(); ++dim_index) {
+                Ciphertext term;
+                evaluator_.multiply_plain(
+                    encrypted_query_dimensions[dim_index],
+                    batch.profile_dimension_plains[dim_index],
+                    term
+                );
+                evaluator_.rescale_to_next_inplace(term);
+
+                if (!initialized) {
+                    batch_scores = std::move(term);
+                    initialized = true;
+                } else {
+                    if (batch_scores.parms_id() != term.parms_id()) {
+                        evaluator_.mod_switch_to_inplace(batch_scores, term.parms_id());
+                    }
+                    batch_scores.scale() = term.scale();
+                    evaluator_.add_inplace(batch_scores, term);
+                }
+            }
+
+            similarity_batches.emplace_back(std::move(batch_scores));
+        }
+
+        return similarity_batches;
+    }
+
+    Ciphertext compute_encrypted_candidate_score(
+        size_t movie_index,
+        const OfflineDataset& dataset,
+        const vector<PackedUserBatch>& batches,
+        const vector<Ciphertext>& encrypted_selection_masks,
+        const GaloisKeys& galois_keys
+    ) {
+        Ciphertext total_score;
+        bool initialized = false;
+
+        for (size_t batch_index = 0; batch_index < batches.size(); ++batch_index) {
+            const PackedUserBatch& batch = batches[batch_index];
+            vector<double> packed_ratings(slot_count_, 0.0);
+            for (size_t local_index = 0; local_index < batch.active_user_count; ++local_index) {
+                const size_t user_index = batch.user_indices[local_index];
+                packed_ratings[local_index] = dataset.user_movie_ratings[user_index][movie_index];
+            }
+
+            Plaintext rating_plaintext;
+            encoder_.encode(packed_ratings, kScale, rating_plaintext);
+
+            Ciphertext selected_ratings;
+            evaluator_.multiply_plain(
+                encrypted_selection_masks[batch_index],
+                rating_plaintext,
+                selected_ratings
+            );
+            evaluator_.rescale_to_next_inplace(selected_ratings);
+            sum_slots_inplace(selected_ratings, batch.active_user_count, galois_keys);
+
+            if (!initialized) {
+                total_score = std::move(selected_ratings);
+                initialized = true;
+            } else {
+                if (total_score.parms_id() != selected_ratings.parms_id()) {
+                    evaluator_.mod_switch_to_inplace(total_score, selected_ratings.parms_id());
+                }
+                total_score.scale() = selected_ratings.scale();
+                evaluator_.add_inplace(total_score, selected_ratings);
+            }
+        }
+
+        return total_score;
+    }
+
+private:
+    void sum_slots_inplace(Ciphertext& ciphertext, size_t active_slots, const GaloisKeys& galois_keys) {
+        const size_t padded_slots = next_power_of_two(active_slots);
+        for (size_t step = 1; step < padded_slots; step <<= 1) {
+            Ciphertext rotated;
+            evaluator_.rotate_vector(ciphertext, static_cast<int>(step), galois_keys, rotated);
+            evaluator_.add_inplace(ciphertext, rotated);
+        }
+    }
+
+    shared_ptr<SEALContext> context_;
+    Evaluator evaluator_;
+    CKKSEncoder encoder_;
+    size_t slot_count_;
+};
+
+class PrivacyServiceProvider {
+public:
+    PrivacyServiceProvider(
+        shared_ptr<SEALContext> context,
+        const SecretKey& secret_key,
+        const PublicKey& public_key
+    )
+        : decryptor_(*context, secret_key),
+          encryptor_(*context, public_key),
+          encoder_(*context),
+          slot_count_(encoder_.slot_count()) {}
+
+    NeighborSelection select_top_neighbors(
+        const vector<Ciphertext>& encrypted_similarity_batches,
+        const vector<PackedUserBatch>& batches,
+        size_t top_l
+    ) {
+        vector<pair<size_t, double>> scored_users;
+
+        for (size_t batch_index = 0; batch_index < encrypted_similarity_batches.size(); ++batch_index) {
+            Plaintext plaintext;
+            decryptor_.decrypt(encrypted_similarity_batches[batch_index], plaintext);
+
+            vector<double> decoded;
+            encoder_.decode(plaintext, decoded);
+
+            const PackedUserBatch& batch = batches[batch_index];
+            for (size_t local_index = 0; local_index < batch.active_user_count; ++local_index) {
+                scored_users.emplace_back(batch.user_indices[local_index], decoded[local_index]);
+            }
+        }
+
+        vector<pair<size_t, double>> positive_users;
+        copy_if(
+            scored_users.begin(),
+            scored_users.end(),
+            back_inserter(positive_users),
+            [](const pair<size_t, double>& entry) { return entry.second > 0.0; }
+        );
+
+        vector<pair<size_t, double>>& ranking_source =
+            positive_users.empty() ? scored_users : positive_users;
+        sort(ranking_source.begin(), ranking_source.end(), [](const auto& lhs, const auto& rhs) {
+            return lhs.second > rhs.second;
+        });
+
+        if (ranking_source.size() > top_l) {
+            ranking_source.resize(top_l);
+        }
+
+        unordered_set<size_t> selected_set;
+        vector<size_t> selected_user_indices;
+        selected_user_indices.reserve(ranking_source.size());
+        for (const auto& entry : ranking_source) {
+            selected_set.insert(entry.first);
+            selected_user_indices.push_back(entry.first);
+        }
+
+        vector<Ciphertext> encrypted_masks;
+        encrypted_masks.reserve(batches.size());
+        for (const PackedUserBatch& batch : batches) {
+            vector<double> mask(slot_count_, 0.0);
+            for (size_t local_index = 0; local_index < batch.active_user_count; ++local_index) {
+                if (selected_set.find(batch.user_indices[local_index]) != selected_set.end()) {
+                    mask[local_index] = 1.0;
+                }
+            }
+
+            Plaintext plaintext;
+            encoder_.encode(mask, kScale, plaintext);
+            Ciphertext ciphertext;
+            encryptor_.encrypt(plaintext, ciphertext);
+            encrypted_masks.emplace_back(std::move(ciphertext));
+        }
+
+        return NeighborSelection{std::move(selected_user_indices), std::move(encrypted_masks)};
+    }
+
+    double decrypt_first_slot(const Ciphertext& ciphertext) {
+        Plaintext plaintext;
+        decryptor_.decrypt(ciphertext, plaintext);
+        vector<double> decoded;
+        encoder_.decode(plaintext, decoded);
+        if (decoded.empty()) {
+            return 0.0;
+        }
+        return decoded.front();
+    }
+
+private:
+    Decryptor decryptor_;
+    Encryptor encryptor_;
+    CKKSEncoder encoder_;
+    size_t slot_count_;
+};
+
+vector<size_t> build_candidate_movie_indices(
+    const OfflineDataset& dataset,
+    const vector<size_t>& selected_user_indices,
+    const unordered_set<size_t>& rated_movie_set,
+    size_t limit
+) {
+    unordered_map<size_t, double> candidate_scores;
+
+    for (size_t user_index : selected_user_indices) {
+        for (size_t movie_index : dataset.rated_movie_indices_by_user[user_index]) {
+            if (rated_movie_set.find(movie_index) != rated_movie_set.end()) {
+                continue;
+            }
+            candidate_scores[movie_index] += dataset.user_movie_ratings[user_index][movie_index];
+        }
+    }
+
+    vector<pair<size_t, double>> scored_candidates(candidate_scores.begin(), candidate_scores.end());
+    sort(scored_candidates.begin(), scored_candidates.end(), [](const auto& lhs, const auto& rhs) {
+        return lhs.second > rhs.second;
+    });
+
+    if (scored_candidates.size() > limit) {
+        scored_candidates.resize(limit);
+    }
+
+    vector<size_t> candidate_indices;
+    candidate_indices.reserve(scored_candidates.size());
+    for (const auto& entry : scored_candidates) {
+        candidate_indices.push_back(entry.first);
+    }
+    return candidate_indices;
+}
+
+void print_recommendations(
+    const OfflineDataset& dataset,
+    const vector<size_t>& ranked_movie_indices
+) {
+    cout << "\n[Recommendation] 상위 추천 결과\n";
+    for (size_t rank = 0; rank < ranked_movie_indices.size() &&
+                          rank < kPrintedRecommendationCount; ++rank) {
+        const Movie& movie = dataset.movies[ranked_movie_indices[rank]];
+        cout << rank + 1 << ". " << movie.title
+             << " | final=" << movie.final_score
+             << " | cf=" << movie.cf_score
+             << " | rerank=" << movie.rerank_score << '\n';
+        cout << "   release_date: " << movie.release_date
+             << " | vote_average: " << movie.vote_average << '\n';
+        if (!movie.overview.empty()) {
+            const string summary = movie.overview.size() > 180
+                ? movie.overview.substr(0, 180) + "..."
+                : movie.overview;
+            cout << "   overview: " << summary << "\n";
+        }
+        cout << '\n';
+    }
+}
+
+}  // namespace
+
+void run_recommendation(OfflineDataset& dataset) {
+    cout << "\n[Online] synthetic user 기반 추천을 시작합니다.\n";
+
+    const vector<double> active_profile = build_active_user_profile(dataset.movies);
+    if (active_profile.empty()) {
+        cout << "[warn] 사용자 평점이 부족하여 profile을 만들 수 없습니다.\n";
         return;
     }
 
-    // 사용자 벡터들을 하나의 암호문에 패킹하여 암호화
-    Ciphertext enc_user = user.encrypt_vector_packed(rated_vectors);
-    // 평균을 계산하기 위한 1/N 스칼라 벡터 구성. 크기는 d x N(사용자 벡터 수)만큼
-    vector<double> scalar(enc_user.parms_id() == context->first_parms_id() ? d : d * rated_vectors.size(), 1.0 / static_cast<double>(rated_vectors.size()));
-    // 평문 스칼라 벡터를 CKKS encoding
-    Plaintext pt_scalar;
-    user.encoder.encode(scalar, user.scale, pt_scalar);
+    auto total_start = chrono::high_resolution_clock::now();
 
-    // 암호화된 사용자 벡터와 스칼라 벡터를 곱하여 평균 벡터 암호문 생성
-    Evaluator evaluator(*context);
-    evaluator.mod_switch_to_inplace(pt_scalar, enc_user.parms_id());
-    evaluator.multiply_plain_inplace(enc_user, pt_scalar);
-    evaluator.rescale_to_next_inplace(enc_user);
+    EncryptionParameters parms(scheme_type::ckks);
+    parms.set_poly_modulus_degree(8192);
+    parms.set_coeff_modulus(CoeffModulus::Create(8192, {60, 40, 40, 60}));
+    auto context = make_shared<SEALContext>(parms);
 
-    // 모든 추천 대상 영화 벡터들을 하나의 CKKS 암호문에 패킹하여 암호화
-    Ciphertext enc_movies = user.encrypt_vector_packed(movie_vecs);
-    // 곱셈을 위해 사용자 벡터와 같은 파라미터 레벨로 설정
-    evaluator.mod_switch_to_inplace(enc_movies, enc_user.parms_id());
+    KeyGenerator keygen(*context);
+    PublicKey public_key;
+    keygen.create_public_key(public_key);
+    SecretKey secret_key = keygen.secret_key();
+    GaloisKeys galois_keys;
+    keygen.create_galois_keys(galois_keys);
 
-    // dot product를 한 번에 병렬 계산 -> 결과로 d 간격으로 각 영화의 유사도값이 slot에 저장됨
-    Ciphertext enc_sims = sp.compute_batched_dot_products(enc_user, enc_movies, d, movie_vecs.size(), relin_keys, galois_keys);
-    // 마스킹 노이즈를 더해 유사도 결과를 보호
-    Ciphertext masked_sims = sp.mask_ciphertext(enc_sims, *context);
+    UserClient user(context, public_key);
+    ServiceProvider sp(context);
+    PrivacyServiceProvider psp(context, secret_key, public_key);
 
-    // PSP 복호화 및 유사도 추출
-    vector<double> sim_scores = psp.decrypt_and_decode(masked_sims);
+    auto t_similarity_start = chrono::high_resolution_clock::now();
+    const vector<PackedUserBatch> batches = sp.build_profile_batches(dataset);
+    const size_t users_per_batch = sp.batch_size(dataset.synthetic_users.size());
+    const vector<Ciphertext> encrypted_query = user.encrypt_query_profile(active_profile, users_per_batch);
+    const vector<Ciphertext> encrypted_similarities =
+        sp.compute_encrypted_similarities(encrypted_query, batches);
+    auto t_similarity_end = chrono::high_resolution_clock::now();
 
-    // 유사도 임계값 필터링
-    const double THRESHOLD = 0.05;
-    vector<pair<size_t, double>> scored;
-    for (size_t i = 0; i < indices.size(); ++i) {
-        double score = i * d < sim_scores.size() ? sim_scores[i * d] : 0.0;
-        if (score >= THRESHOLD)
-            scored.emplace_back(indices[i], score);
+    auto t_selection_start = chrono::high_resolution_clock::now();
+    NeighborSelection selection =
+        psp.select_top_neighbors(encrypted_similarities, batches, kTopNeighborCount);
+    auto t_selection_end = chrono::high_resolution_clock::now();
+
+    if (selection.selected_user_indices.empty()) {
+        cout << "[warn] 선택된 synthetic neighbor가 없습니다.\n";
+        return;
     }
 
-    // 예측 점수를 기준으로 내림차순 정렬
-    sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) {
-        return a.second > b.second;
-        });
-
-    cout << "\n[🎯 유사한 영화 추천 결과: 상위 30개 (임계값 " << THRESHOLD << " 이상)]\n";
-    int shown = 0;
-    for (const auto& [idx, score] : scored) {
-        const auto& m = movies[idx];
-        cout << "- " << m.title << " (예측 점수: " << score << ")\n"
-            << "출시 일자: " << m.release_date << "\n"
-            << "줄거리: " << (m.overview.size() > 200 ? m.overview.substr(0, 200) + "..." : m.overview) << "\n"
-            << "평균 평점: " << m.vote_average << "\n\n";
-        if (++shown >= 30) break;
+    unordered_set<size_t> rated_movie_set;
+    for (size_t movie_index : find_rated_movie_indices(dataset.movies)) {
+        rated_movie_set.insert(movie_index);
     }
 
-    auto t2 = chrono::high_resolution_clock::now();
-    chrono::duration<double> elapsed = t2 - t1;
-    cout << "\n[⏱️ 연산 소요 시간]: " << elapsed.count() << "초\n";
-    cout << "[⚙️  시간복잡도]: O(1 × d + log d + decrypt + filter) (batch packed dot products)\n";
+    const vector<size_t> candidate_movie_indices = build_candidate_movie_indices(
+        dataset,
+        selection.selected_user_indices,
+        rated_movie_set,
+        kEncryptedCandidateLimit
+    );
+    if (candidate_movie_indices.empty()) {
+        cout << "[warn] 추천 후보 영화가 없습니다.\n";
+        return;
+    }
+
+    auto t_aggregation_start = chrono::high_resolution_clock::now();
+    vector<size_t> ranked_movie_indices = candidate_movie_indices;
+    for (size_t movie_index : ranked_movie_indices) {
+        Ciphertext encrypted_score = sp.compute_encrypted_candidate_score(
+            movie_index,
+            dataset,
+            batches,
+            selection.encrypted_selection_masks,
+            galois_keys
+        );
+
+        const double score_sum = psp.decrypt_first_slot(encrypted_score);
+        const double cf_score = score_sum / static_cast<double>(selection.selected_user_indices.size());
+        const double rerank_cosine = cosine_similarity(active_profile, dataset.movies[movie_index].v_dense);
+        const double rerank_score = std::max(0.0, 0.5 * (rerank_cosine + 1.0));
+
+        dataset.movies[movie_index].cf_score = cf_score;
+        dataset.movies[movie_index].rerank_score = rerank_score;
+        dataset.movies[movie_index].final_score = 0.8 * cf_score + 0.2 * rerank_score;
+    }
+    auto t_aggregation_end = chrono::high_resolution_clock::now();
+
+    sort(ranked_movie_indices.begin(), ranked_movie_indices.end(), [&](size_t lhs, size_t rhs) {
+        return dataset.movies[lhs].final_score > dataset.movies[rhs].final_score;
+    });
+
+    auto total_end = chrono::high_resolution_clock::now();
+
+    cout << "[Info] active profile dim: " << active_profile.size() << '\n';
+    cout << "[Info] synthetic users: " << dataset.synthetic_users.size()
+         << " | selected neighbors: " << selection.selected_user_indices.size() << '\n';
+    cout << "[Info] encrypted candidates: " << ranked_movie_indices.size() << '\n';
+
+    print_recommendations(dataset, ranked_movie_indices);
+
+    const chrono::duration<double> similarity_time = t_similarity_end - t_similarity_start;
+    const chrono::duration<double> selection_time = t_selection_end - t_selection_start;
+    const chrono::duration<double> aggregation_time = t_aggregation_end - t_aggregation_start;
+    const chrono::duration<double> total_time = total_end - total_start;
+
+    cout << "[Timing] similarity: " << similarity_time.count() << "s\n";
+    cout << "[Timing] selection: " << selection_time.count() << "s\n";
+    cout << "[Timing] aggregation: " << aggregation_time.count() << "s\n";
+    cout << "[Timing] total online latency: " << total_time.count() << "s\n";
 }

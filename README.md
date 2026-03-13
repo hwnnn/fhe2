@@ -1,6 +1,6 @@
 # Microsoft SEAL 기반 영화 추천 시스템
 
-Microsoft SEAL을 사용해 영화 벡터 기반 추천을 수행하는 C++ 프로젝트입니다.
+Microsoft SEAL을 사용해 `User / SP / PSP` 구조를 반영한 synthetic user 기반 영화 추천을 수행하는 C++ 프로젝트입니다. 오프라인 단계에서 영화 벡터와 synthetic user 데이터를 생성하고, 온라인 단계에서 CKKS 패킹을 이용해 유사도 계산과 선택된 이웃의 평점 집계를 수행합니다.
 
 ## 개발환경 설정 (일반 양식)
 
@@ -114,10 +114,17 @@ cmake --build build --config Release
 
 ### 3) Run
 
-현재 실행 파일은 아래 경로를 순서대로 탐색합니다.
+먼저 오프라인 데이터 생성을 수행합니다.
 
-- `data/dense_vectors.csv`
-- `src/data/dense_vectors.csv`
+```bash
+python -m pipeline.preprocessing
+```
+
+실행 파일은 아래 파일들을 읽습니다.
+
+- `data/movie_vectors.csv`
+- `data/synthetic_user_profiles.csv`
+- `data/synthetic_user_ratings.csv`
 
 macOS/Linux:
 ```bash

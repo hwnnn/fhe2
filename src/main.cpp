@@ -1,35 +1,57 @@
-#include <iostream>
-#include <vector>
-#include <filesystem>
 #include "movie_loader.hpp"
 
-void run_recommendation(std::vector<Movie>& movies);
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
-int main() {
-    std::cout << "[📂 csv 파일을 읽어오고 있습니다...]\n";
+void run_recommendation(OfflineDataset& dataset);
 
+namespace {
+
+std::string resolve_existing_path(const std::vector<std::string>& candidates) {
     namespace fs = std::filesystem;
-    const std::vector<std::string> csv_candidates = {
-        "data/dense_vectors.csv",
-        "src/data/dense_vectors.csv"
-    };
-
-    std::string csv_path = csv_candidates.front();
-    for (const auto& candidate : csv_candidates) {
+    for (const auto& candidate : candidates) {
         if (fs::exists(candidate)) {
-            csv_path = candidate;
-            break;
+            return candidate;
         }
     }
+    throw std::runtime_error("Required data file not found.");
+}
 
-    std::vector<Movie> movies = load_movies_with_dense_vector(csv_path);
-    std::cout << "\n[✅ CSV 파일 로딩 완료]\n";
-    std::cout << "총 영화 수: " << movies.size() << "\n\n";
+}  // namespace
 
-    update_user_rating(movies);
-    print_rated_movies(movies);
+int main() {
+    try {
+        const std::string movie_vectors_path = resolve_existing_path({
+            "data/movie_vectors.csv",
+        });
+        const std::string synthetic_profiles_path = resolve_existing_path({
+            "data/synthetic_user_profiles.csv",
+        });
+        const std::string synthetic_ratings_path = resolve_existing_path({
+            "data/synthetic_user_ratings.csv",
+        });
 
-    run_recommendation(movies);
+        std::cout << "[Load] 오프라인 산출물을 읽는 중입니다.\n";
+        OfflineDataset dataset = load_offline_dataset(
+            movie_vectors_path,
+            synthetic_profiles_path,
+            synthetic_ratings_path
+        );
+
+        std::cout << "[Done] movie vectors: " << dataset.movies.size() << '\n';
+        std::cout << "[Done] synthetic users: " << dataset.synthetic_users.size() << '\n';
+        std::cout << "[Done] vector dim: " << dataset.vector_dim() << "\n\n";
+
+        update_user_rating(dataset.movies);
+        print_rated_movies(dataset.movies);
+        run_recommendation(dataset);
+    } catch (const std::exception& ex) {
+        std::cerr << "[error] " << ex.what() << '\n';
+        return 1;
+    }
 
     return 0;
 }

@@ -62,24 +62,30 @@
 
 - `gsl/span` 오류가 해결되고 수동 빌드 성공.
 
-## 4) 런타임 데이터 파일 로딩 실패: `파일 열기 실패: dense_vectors.csv`
+## 4) 런타임 데이터 파일 로딩 실패: 오프라인 산출물 CSV를 찾지 못함
 
 ### 원인
 
-- `src/main.cpp`가 `dense_vectors.csv`를 상대경로로 읽음.
-- 실제 데이터 파일 위치는 `src/data/dense_vectors.csv`.
-- 실행 위치(current working directory)에 따라 파일을 찾지 못함.
+- `src/main.cpp`가 아래 오프라인 산출물을 읽도록 변경됨.
+  - `data/movie_vectors.csv`
+  - `data/synthetic_user_profiles.csv`
+  - `data/synthetic_user_ratings.csv`
+- `python -m pipeline.preprocessing`를 먼저 실행하지 않았거나, 실행 위치(current working directory)에 따라 파일을 찾지 못할 수 있음.
 
 ### 과정
 
-1. 실제 파일 경로 확인:
-   - `src/data/dense_vectors.csv`
-2. 실행 전 루트에 파일 복사 또는 코드 경로 수정:
-   - `cp src/data/dense_vectors.csv ./dense_vectors.csv`
+1. 오프라인 파이프라인 실행:
+   - `python -m pipeline.preprocessing`
+2. 루트의 `data/` 폴더 아래에 다음 파일이 생성되었는지 확인:
+   - `data/movie_vectors.csv`
+   - `data/synthetic_user_profiles.csv`
+   - `data/synthetic_user_ratings.csv`
+3. 프로젝트 루트에서 실행:
+   - `./build/fhe2_app`
 
 ### 결과
 
-- CSV 파일 로딩이 정상 동작함.
+- 오프라인 산출물 로딩이 정상 동작함.
 
 ## 5) 컴파일 경고: `unqualified call to 'std::move'`
 
