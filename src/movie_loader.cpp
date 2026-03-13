@@ -341,6 +341,9 @@ OfflineDataset load_offline_dataset(
     const string& synthetic_ratings_path
 ) {
     OfflineDataset dataset;
+    dataset.movie_vectors_path = movie_vectors_path;
+    dataset.synthetic_profiles_path = synthetic_profiles_path;
+    dataset.synthetic_ratings_path = synthetic_ratings_path;
     dataset.movies = load_movie_vectors_csv(movie_vectors_path, dataset.movie_id_to_index);
     dataset.synthetic_users = load_synthetic_profiles_csv(
         synthetic_profiles_path,

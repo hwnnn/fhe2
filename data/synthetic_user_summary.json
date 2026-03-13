@@ -44,8 +44,8 @@
       "mean": 115.369140625
     },
     "rating_range": {
-      "min": 0.006854873602245985,
-      "max": 0.9732390629266074,
+      "min": 0.006854873602245999,
+      "max": 0.9732390629266073,
       "mean": 0.6377240626393698
     },
     "movie_coverage": {
@@ -76,5 +76,10 @@
       "8": 802,
       "9": 347
     }
+  },
+  "prepack": {
+    "executed": true,
+    "status": "completed",
+    "message": "Prepacked offline DB generated via /Users/jaehwan/Desktop/JaeHwan/workspace/fhe2/build/fhe2_prepack."
   }
 }

@@ -20,7 +20,10 @@ from pipeline.cleaning import (
     clean_dataframe,
 )
 from pipeline.config import PipelineConfig
+from pipeline.env import load_project_env
 from pipeline.loader import load_kaggle_dataset
+
+load_project_env()
 
 DEFAULT_CONFIG = PipelineConfig()
 DEFAULT_KAGGLE_DATASET = DEFAULT_CONFIG.kaggle_dataset or ""

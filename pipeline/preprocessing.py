@@ -6,8 +6,11 @@ if __package__ is None or __package__ == "":
 
     sys.path.append(str(Path(__file__).resolve().parents[1]))
 
+from pipeline.env import load_project_env
 from pipeline.config import PipelineConfig
 from pipeline.pipeline import run_preprocessing
+
+load_project_env()
 
 DEFAULT_CONFIG = PipelineConfig()
 

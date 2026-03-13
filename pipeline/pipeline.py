@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+import subprocess
+from pathlib import Path
 
 import pandas as pd
 
@@ -18,8 +20,50 @@ from .writer import (
 )
 
 
+def _resolve_prepack_executable() -> Path | None:
+    repo_root = Path(__file__).resolve().parents[1]
+    candidates = (
+        repo_root / "build" / "fhe2_prepack",
+        repo_root / "build" / "Release" / "fhe2_prepack.exe",
+        repo_root / "build" / "Debug" / "fhe2_prepack.exe",
+    )
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _run_offline_prepack() -> dict[str, str | bool]:
+    executable = _resolve_prepack_executable()
+    if executable is None:
+        return {
+            "executed": False,
+            "status": "skipped",
+            "message": "fhe2_prepack executable not found. Build the C++ targets to generate prepacked_offline_db.bin automatically.",
+        }
+
+    repo_root = Path(__file__).resolve().parents[1]
+    completed = subprocess.run(
+        [str(executable)],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    if completed.stdout.strip():
+        print(completed.stdout.strip())
+    if completed.stderr.strip():
+        print(completed.stderr.strip())
+
+    return {
+        "executed": True,
+        "status": "completed",
+        "message": f"Prepacked offline DB generated via {executable}.",
+    }
+
+
 def run_preprocessing(config: PipelineConfig = PipelineConfig()) -> pd.DataFrame:
-    print("[1/8] Loading dataset ...")
+    print("[1/9] Loading dataset ...")
     if config.kaggle_dataset:
         raw_df = load_kaggle_dataset(config.kaggle_dataset, config.kaggle_file_path)
         print(f"[Info] Source: kaggle://{config.kaggle_dataset}/{config.kaggle_file_path}")
@@ -28,7 +72,7 @@ def run_preprocessing(config: PipelineConfig = PipelineConfig()) -> pd.DataFrame
         print(f"[Info] Source: {config.input_csv}")
     print(f"[Info] Raw rows: {len(raw_df)}")
 
-    print("[2/8] Cleaning CSV rows ...")
+    print("[2/9] Cleaning CSV rows ...")
     cleaned_df, report = clean_dataframe(
         raw_df,
         required_columns=config.required_columns,
@@ -49,10 +93,10 @@ def run_preprocessing(config: PipelineConfig = PipelineConfig()) -> pd.DataFrame
     )
     print(f"[Info] Remaining rows: {report['remaining_rows']}")
 
-    print("[3/8] Dropping unnecessary attributes ...")
+    print("[3/9] Dropping unnecessary attributes ...")
     trimmed_df = drop_unnecessary_columns(cleaned_df, config.drop_columns)
 
-    print("[4/8] Building embeddings/features ...")
+    print("[4/9] Building embeddings/features ...")
     featured_df, feature_matrix, feature_stats = build_feature_matrix(
         trimmed_df,
         title_column=config.title_column,
@@ -68,7 +112,7 @@ def run_preprocessing(config: PipelineConfig = PipelineConfig()) -> pd.DataFrame
         f"embedding={feature_stats.embedding_dim}, numeric={feature_stats.numeric_dim})"
     )
 
-    print("[5/8] Reducing dimensionality ...")
+    print("[5/9] Reducing dimensionality ...")
     reduced_vectors, effective_dim = reduce_dimension_with_pca(
         feature_matrix,
         target_dim=config.reduced_dim,
@@ -81,7 +125,7 @@ def run_preprocessing(config: PipelineConfig = PipelineConfig()) -> pd.DataFrame
         )
     print(f"[Info] Reduced vectors shape: {reduced_vectors.shape}")
 
-    print("[6/8] Saving movie vectors ...")
+    print("[6/9] Saving movie vectors ...")
     movie_vectors_df = build_output_dataframe(
         featured_df,
         reduced_vectors,
@@ -93,7 +137,7 @@ def run_preprocessing(config: PipelineConfig = PipelineConfig()) -> pd.DataFrame
     vector_columns = [
         column for column in movie_vectors_df.columns if re.fullmatch(r"v\d+", column)
     ]
-    print("[7/8] Generating structured synthetic users ...")
+    print("[7/9] Generating structured synthetic users ...")
     profiles_df, ratings_df, synthetic_summary = generate_synthetic_users(
         movie_df=movie_vectors_df,
         vector_columns=vector_columns,
@@ -113,7 +157,7 @@ def run_preprocessing(config: PipelineConfig = PipelineConfig()) -> pd.DataFrame
         f"(avg/user={synthetic_summary['ratings_per_user']['mean']:.2f})"
     )
 
-    print("[8/8] Saving offline assets ...")
+    print("[8/9] Saving offline assets ...")
     profiles_output_path = save_dataframe_csv(profiles_df, config.synthetic_profiles_csv)
     ratings_output_path = save_dataframe_csv(ratings_df, config.synthetic_ratings_csv)
     summary_payload = {
@@ -136,6 +180,11 @@ def run_preprocessing(config: PipelineConfig = PipelineConfig()) -> pd.DataFrame
         },
         "synthetic_generation": synthetic_summary,
     }
+    print("[9/9] Building packed offline cache ...")
+    prepack_status = _run_offline_prepack()
+    if not prepack_status["executed"]:
+        print(f"[Warn] {prepack_status['message']}")
+    summary_payload["prepack"] = prepack_status
     summary_output_path = save_json(summary_payload, config.synthetic_summary_json)
     print(f"[Done] Synthetic profiles saved to: {profiles_output_path}")
     print(f"[Done] Synthetic ratings saved to: {ratings_output_path}")

@@ -1,10 +1,14 @@
-#include "movie_loader.hpp"
+#include "cf.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <memory>
 #include <numeric>
 #include <seal/seal.h>
 #include <stdexcept>
@@ -18,10 +22,16 @@ using namespace seal;
 
 namespace {
 
-constexpr size_t kTopNeighborCount = 32;
-constexpr size_t kEncryptedCandidateLimit = 400;
 constexpr size_t kPrintedRecommendationCount = 20;
 constexpr double kScale = 1073741824.0;  // 2^30
+const char* kPackedDatabaseCachePath = "data/prepacked_offline_db.bin";
+
+struct RecommendationTuning {
+    size_t top_neighbor_count = 32;
+    size_t encrypted_candidate_limit = 300;
+    double cf_weight = 0.75;
+    double rerank_weight = 0.25;
+};
 
 struct PackedUserBatch {
     vector<size_t> user_indices;
@@ -29,10 +39,164 @@ struct PackedUserBatch {
     size_t active_user_count = 0;
 };
 
+struct PackedOfflineDatabase {
+    vector<PackedUserBatch> profile_batches;
+    vector<vector<Plaintext>> movie_rating_blocks;
+    size_t users_per_batch = 0;
+};
+
 struct NeighborSelection {
     vector<size_t> selected_user_indices;
     vector<Ciphertext> encrypted_selection_masks;
 };
+
+struct RecommendationRuntime {
+    shared_ptr<SEALContext> context;
+    PublicKey public_key;
+    SecretKey secret_key;
+    GaloisKeys galois_keys;
+    PackedOfflineDatabase packed_db;
+};
+
+unique_ptr<RecommendationRuntime> g_runtime;
+
+void write_u64(ostream& stream, uint64_t value) {
+    stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+uint64_t read_u64(istream& stream) {
+    uint64_t value = 0;
+    stream.read(reinterpret_cast<char*>(&value), sizeof(value));
+    return value;
+}
+
+bool save_packed_offline_database(const PackedOfflineDatabase& packed_db) {
+    ofstream out(kPackedDatabaseCachePath, ios::binary | ios::trunc);
+    if (!out.is_open()) {
+        return false;
+    }
+
+    out.write("FHE2PDB1", 8);
+    write_u64(out, static_cast<uint64_t>(packed_db.users_per_batch));
+    write_u64(out, static_cast<uint64_t>(packed_db.profile_batches.size()));
+    write_u64(out, static_cast<uint64_t>(packed_db.movie_rating_blocks.size()));
+
+    for (const PackedUserBatch& batch : packed_db.profile_batches) {
+        write_u64(out, static_cast<uint64_t>(batch.active_user_count));
+        write_u64(out, static_cast<uint64_t>(batch.user_indices.size()));
+        for (size_t user_index : batch.user_indices) {
+            write_u64(out, static_cast<uint64_t>(user_index));
+        }
+
+        write_u64(out, static_cast<uint64_t>(batch.profile_dimension_plains.size()));
+        for (const Plaintext& plaintext : batch.profile_dimension_plains) {
+            plaintext.save(out);
+        }
+    }
+
+    for (const auto& movie_blocks : packed_db.movie_rating_blocks) {
+        write_u64(out, static_cast<uint64_t>(movie_blocks.size()));
+        for (const Plaintext& plaintext : movie_blocks) {
+            plaintext.save(out);
+        }
+    }
+
+    return static_cast<bool>(out);
+}
+
+bool packed_database_cache_is_current(const OfflineDataset& dataset) {
+    namespace fs = std::filesystem;
+    if (!fs::exists(kPackedDatabaseCachePath)) {
+        return false;
+    }
+
+    try {
+        const auto cache_time = fs::last_write_time(kPackedDatabaseCachePath);
+        const auto movie_time = fs::last_write_time(dataset.movie_vectors_path);
+        const auto profile_time = fs::last_write_time(dataset.synthetic_profiles_path);
+        const auto rating_time = fs::last_write_time(dataset.synthetic_ratings_path);
+        if (cache_time < movie_time || cache_time < profile_time || cache_time < rating_time) {
+            return false;
+        }
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+shared_ptr<SEALContext> create_ckks_context() {
+    EncryptionParameters parms(scheme_type::ckks);
+    parms.set_poly_modulus_degree(8192);
+    parms.set_coeff_modulus(CoeffModulus::Create(8192, {60, 40, 40, 60}));
+    return make_shared<SEALContext>(parms);
+}
+
+bool load_packed_offline_database(
+    const SEALContext& context,
+    const OfflineDataset& dataset,
+    PackedOfflineDatabase& packed_db
+) {
+    if (!packed_database_cache_is_current(dataset)) {
+        return false;
+    }
+
+    ifstream in(kPackedDatabaseCachePath, ios::binary);
+    if (!in.is_open()) {
+        return false;
+    }
+
+    char magic[8];
+    in.read(magic, 8);
+    if (string(magic, 8) != "FHE2PDB1") {
+        return false;
+    }
+
+    packed_db = {};
+    packed_db.users_per_batch = static_cast<size_t>(read_u64(in));
+    const size_t batch_count = static_cast<size_t>(read_u64(in));
+    const size_t movie_count = static_cast<size_t>(read_u64(in));
+
+    if (movie_count != dataset.movies.size()) {
+        return false;
+    }
+
+    packed_db.profile_batches.resize(batch_count);
+    for (size_t batch_index = 0; batch_index < batch_count; ++batch_index) {
+        PackedUserBatch& batch = packed_db.profile_batches[batch_index];
+        batch.active_user_count = static_cast<size_t>(read_u64(in));
+        const size_t user_index_count = static_cast<size_t>(read_u64(in));
+        batch.user_indices.resize(user_index_count);
+        for (size_t i = 0; i < user_index_count; ++i) {
+            batch.user_indices[i] = static_cast<size_t>(read_u64(in));
+        }
+
+        const size_t profile_plain_count = static_cast<size_t>(read_u64(in));
+        if (!dataset.synthetic_users.empty() &&
+            profile_plain_count != dataset.synthetic_users.front().profile_vector.size()) {
+            return false;
+        }
+
+        batch.profile_dimension_plains.resize(profile_plain_count);
+        for (size_t plain_index = 0; plain_index < profile_plain_count; ++plain_index) {
+            batch.profile_dimension_plains[plain_index].load(context, in);
+        }
+    }
+
+    packed_db.movie_rating_blocks.resize(movie_count);
+    for (size_t movie_index = 0; movie_index < movie_count; ++movie_index) {
+        const size_t block_count = static_cast<size_t>(read_u64(in));
+        if (block_count != batch_count) {
+            return false;
+        }
+
+        packed_db.movie_rating_blocks[movie_index].resize(block_count);
+        for (size_t block_index = 0; block_index < block_count; ++block_index) {
+            packed_db.movie_rating_blocks[movie_index][block_index].load(context, in);
+        }
+    }
+
+    return static_cast<bool>(in);
+}
 
 double vector_norm(const vector<double>& values) {
     double accum = 0.0;
@@ -172,52 +336,22 @@ public:
         return std::min(slot_count_, synthetic_user_count);
     }
 
-    vector<PackedUserBatch> build_profile_batches(const OfflineDataset& dataset) {
-        if (dataset.synthetic_users.empty()) {
-            return {};
-        }
-
-        const size_t dim = dataset.synthetic_users.front().profile_vector.size();
-        const size_t users_per_batch = batch_size(dataset.synthetic_users.size());
-        vector<PackedUserBatch> batches;
-
-        for (size_t start = 0; start < dataset.synthetic_users.size(); start += users_per_batch) {
-            const size_t active_count = min(users_per_batch, dataset.synthetic_users.size() - start);
-            PackedUserBatch batch;
-            batch.active_user_count = active_count;
-            batch.user_indices.reserve(active_count);
-            batch.profile_dimension_plains.reserve(dim);
-
-            for (size_t i = 0; i < active_count; ++i) {
-                batch.user_indices.push_back(start + i);
-            }
-
-            for (size_t dim_index = 0; dim_index < dim; ++dim_index) {
-                vector<double> packed(slot_count_, 0.0);
-                for (size_t local_index = 0; local_index < active_count; ++local_index) {
-                    const SyntheticUserProfile& profile = dataset.synthetic_users[start + local_index];
-                    packed[local_index] = profile.profile_vector[dim_index];
-                }
-
-                Plaintext plaintext;
-                encoder_.encode(packed, kScale, plaintext);
-                batch.profile_dimension_plains.emplace_back(std::move(plaintext));
-            }
-
-            batches.emplace_back(std::move(batch));
-        }
-
-        return batches;
+    PackedOfflineDatabase pack_offline_database(const OfflineDataset& dataset) {
+        PackedOfflineDatabase packed_db;
+        packed_db.users_per_batch = batch_size(dataset.synthetic_users.size());
+        packed_db.profile_batches = build_profile_batches(dataset, packed_db.users_per_batch);
+        packed_db.movie_rating_blocks = build_movie_rating_blocks(dataset, packed_db.profile_batches);
+        return packed_db;
     }
 
     vector<Ciphertext> compute_encrypted_similarities(
         const vector<Ciphertext>& encrypted_query_dimensions,
-        const vector<PackedUserBatch>& batches
+        const PackedOfflineDatabase& packed_db
     ) {
         vector<Ciphertext> similarity_batches;
-        similarity_batches.reserve(batches.size());
+        similarity_batches.reserve(packed_db.profile_batches.size());
 
-        for (const PackedUserBatch& batch : batches) {
+        for (const PackedUserBatch& batch : packed_db.profile_batches) {
             Ciphertext batch_scores;
             bool initialized = false;
 
@@ -250,24 +384,16 @@ public:
 
     Ciphertext compute_encrypted_candidate_score(
         size_t movie_index,
-        const OfflineDataset& dataset,
-        const vector<PackedUserBatch>& batches,
+        const PackedOfflineDatabase& packed_db,
         const vector<Ciphertext>& encrypted_selection_masks,
         const GaloisKeys& galois_keys
     ) {
         Ciphertext total_score;
         bool initialized = false;
 
-        for (size_t batch_index = 0; batch_index < batches.size(); ++batch_index) {
-            const PackedUserBatch& batch = batches[batch_index];
-            vector<double> packed_ratings(slot_count_, 0.0);
-            for (size_t local_index = 0; local_index < batch.active_user_count; ++local_index) {
-                const size_t user_index = batch.user_indices[local_index];
-                packed_ratings[local_index] = dataset.user_movie_ratings[user_index][movie_index];
-            }
-
-            Plaintext rating_plaintext;
-            encoder_.encode(packed_ratings, kScale, rating_plaintext);
+        for (size_t batch_index = 0; batch_index < packed_db.profile_batches.size(); ++batch_index) {
+            const PackedUserBatch& batch = packed_db.profile_batches[batch_index];
+            const Plaintext& rating_plaintext = packed_db.movie_rating_blocks[movie_index][batch_index];
 
             Ciphertext selected_ratings;
             evaluator_.multiply_plain(
@@ -294,6 +420,68 @@ public:
     }
 
 private:
+    vector<PackedUserBatch> build_profile_batches(
+        const OfflineDataset& dataset,
+        size_t users_per_batch
+    ) {
+        if (dataset.synthetic_users.empty()) {
+            return {};
+        }
+
+        const size_t dim = dataset.synthetic_users.front().profile_vector.size();
+        vector<PackedUserBatch> batches;
+
+        for (size_t start = 0; start < dataset.synthetic_users.size(); start += users_per_batch) {
+            const size_t active_count = min(users_per_batch, dataset.synthetic_users.size() - start);
+            PackedUserBatch batch;
+            batch.active_user_count = active_count;
+            batch.user_indices.reserve(active_count);
+            batch.profile_dimension_plains.reserve(dim);
+
+            for (size_t i = 0; i < active_count; ++i) {
+                batch.user_indices.push_back(start + i);
+            }
+
+            for (size_t dim_index = 0; dim_index < dim; ++dim_index) {
+                vector<double> packed(slot_count_, 0.0);
+                for (size_t local_index = 0; local_index < active_count; ++local_index) {
+                    const SyntheticUserProfile& profile = dataset.synthetic_users[start + local_index];
+                    packed[local_index] = profile.profile_vector[dim_index];
+                }
+
+                Plaintext plaintext;
+                encoder_.encode(packed, kScale, plaintext);
+                batch.profile_dimension_plains.emplace_back(std::move(plaintext));
+            }
+
+            batches.emplace_back(std::move(batch));
+        }
+
+        return batches;
+    }
+
+    vector<vector<Plaintext>> build_movie_rating_blocks(
+        const OfflineDataset& dataset,
+        const vector<PackedUserBatch>& batches
+    ) {
+        vector<vector<Plaintext>> movie_rating_blocks(dataset.movies.size());
+        for (size_t movie_index = 0; movie_index < dataset.movies.size(); ++movie_index) {
+            movie_rating_blocks[movie_index].reserve(batches.size());
+            for (const PackedUserBatch& batch : batches) {
+                vector<double> packed_ratings(slot_count_, 0.0);
+                for (size_t local_index = 0; local_index < batch.active_user_count; ++local_index) {
+                    const size_t user_index = batch.user_indices[local_index];
+                    packed_ratings[local_index] = dataset.user_movie_ratings[user_index][movie_index];
+                }
+
+                Plaintext rating_plaintext;
+                encoder_.encode(packed_ratings, kScale, rating_plaintext);
+                movie_rating_blocks[movie_index].emplace_back(std::move(rating_plaintext));
+            }
+        }
+        return movie_rating_blocks;
+    }
+
     void sum_slots_inplace(Ciphertext& ciphertext, size_t active_slots, const GaloisKeys& galois_keys) {
         const size_t padded_slots = next_power_of_two(active_slots);
         for (size_t step = 1; step < padded_slots; step <<= 1) {
@@ -323,7 +511,7 @@ public:
 
     NeighborSelection select_top_neighbors(
         const vector<Ciphertext>& encrypted_similarity_batches,
-        const vector<PackedUserBatch>& batches,
+        const PackedOfflineDatabase& packed_db,
         size_t top_l
     ) {
         vector<pair<size_t, double>> scored_users;
@@ -335,7 +523,7 @@ public:
             vector<double> decoded;
             encoder_.decode(plaintext, decoded);
 
-            const PackedUserBatch& batch = batches[batch_index];
+            const PackedUserBatch& batch = packed_db.profile_batches[batch_index];
             for (size_t local_index = 0; local_index < batch.active_user_count; ++local_index) {
                 scored_users.emplace_back(batch.user_indices[local_index], decoded[local_index]);
             }
@@ -368,8 +556,8 @@ public:
         }
 
         vector<Ciphertext> encrypted_masks;
-        encrypted_masks.reserve(batches.size());
-        for (const PackedUserBatch& batch : batches) {
+        encrypted_masks.reserve(packed_db.profile_batches.size());
+        for (const PackedUserBatch& batch : packed_db.profile_batches) {
             vector<double> mask(slot_count_, 0.0);
             for (size_t local_index = 0; local_index < batch.active_user_count; ++local_index) {
                 if (selected_set.find(batch.user_indices[local_index]) != selected_set.end()) {
@@ -465,8 +653,44 @@ void print_recommendations(
 
 }  // namespace
 
+PrepackStatus build_prepacked_database(const OfflineDataset& dataset, bool force_rebuild) {
+    const auto context = create_ckks_context();
+    PackedOfflineDatabase packed_db;
+    if (!force_rebuild && load_packed_offline_database(*context, dataset, packed_db)) {
+        return PrepackStatus::kUpToDate;
+    }
+
+    ServiceProvider sp(context);
+    packed_db = sp.pack_offline_database(dataset);
+    if (!save_packed_offline_database(packed_db)) {
+        throw runtime_error("Failed to save prepacked offline database cache.");
+    }
+    return PrepackStatus::kBuilt;
+}
+
+void warmup_recommendation_runtime(const OfflineDataset& dataset) {
+    auto runtime = make_unique<RecommendationRuntime>();
+    runtime->context = create_ckks_context();
+
+    KeyGenerator keygen(*runtime->context);
+    keygen.create_public_key(runtime->public_key);
+    runtime->secret_key = keygen.secret_key();
+    keygen.create_galois_keys(runtime->galois_keys);
+
+    if (!load_packed_offline_database(*runtime->context, dataset, runtime->packed_db)) {
+        cout << "[Load] prepacked offline DB가 없거나 오래되어 다시 생성합니다.\n";
+        build_prepacked_database(dataset, true);
+        if (!load_packed_offline_database(*runtime->context, dataset, runtime->packed_db)) {
+            throw runtime_error("Failed to rebuild prepacked offline database cache.");
+        }
+    }
+
+    g_runtime = std::move(runtime);
+}
+
 void run_recommendation(OfflineDataset& dataset) {
     cout << "\n[Online] synthetic user 기반 추천을 시작합니다.\n";
+    const RecommendationTuning tuning{};
 
     const vector<double> active_profile = build_active_user_profile(dataset.movies);
     if (active_profile.empty()) {
@@ -476,33 +700,26 @@ void run_recommendation(OfflineDataset& dataset) {
 
     auto total_start = chrono::high_resolution_clock::now();
 
-    EncryptionParameters parms(scheme_type::ckks);
-    parms.set_poly_modulus_degree(8192);
-    parms.set_coeff_modulus(CoeffModulus::Create(8192, {60, 40, 40, 60}));
-    auto context = make_shared<SEALContext>(parms);
+    if (!g_runtime) {
+        warmup_recommendation_runtime(dataset);
+    }
 
-    KeyGenerator keygen(*context);
-    PublicKey public_key;
-    keygen.create_public_key(public_key);
-    SecretKey secret_key = keygen.secret_key();
-    GaloisKeys galois_keys;
-    keygen.create_galois_keys(galois_keys);
-
-    UserClient user(context, public_key);
-    ServiceProvider sp(context);
-    PrivacyServiceProvider psp(context, secret_key, public_key);
+    RecommendationRuntime& runtime = *g_runtime;
+    UserClient user(runtime.context, runtime.public_key);
+    ServiceProvider sp(runtime.context);
+    PrivacyServiceProvider psp(runtime.context, runtime.secret_key, runtime.public_key);
+    const PackedOfflineDatabase& packed_db = runtime.packed_db;
 
     auto t_similarity_start = chrono::high_resolution_clock::now();
-    const vector<PackedUserBatch> batches = sp.build_profile_batches(dataset);
-    const size_t users_per_batch = sp.batch_size(dataset.synthetic_users.size());
-    const vector<Ciphertext> encrypted_query = user.encrypt_query_profile(active_profile, users_per_batch);
+    const vector<Ciphertext> encrypted_query =
+        user.encrypt_query_profile(active_profile, packed_db.users_per_batch);
     const vector<Ciphertext> encrypted_similarities =
-        sp.compute_encrypted_similarities(encrypted_query, batches);
+        sp.compute_encrypted_similarities(encrypted_query, packed_db);
     auto t_similarity_end = chrono::high_resolution_clock::now();
 
     auto t_selection_start = chrono::high_resolution_clock::now();
     NeighborSelection selection =
-        psp.select_top_neighbors(encrypted_similarities, batches, kTopNeighborCount);
+        psp.select_top_neighbors(encrypted_similarities, packed_db, tuning.top_neighbor_count);
     auto t_selection_end = chrono::high_resolution_clock::now();
 
     if (selection.selected_user_indices.empty()) {
@@ -519,7 +736,7 @@ void run_recommendation(OfflineDataset& dataset) {
         dataset,
         selection.selected_user_indices,
         rated_movie_set,
-        kEncryptedCandidateLimit
+        tuning.encrypted_candidate_limit
     );
     if (candidate_movie_indices.empty()) {
         cout << "[warn] 추천 후보 영화가 없습니다.\n";
@@ -531,10 +748,9 @@ void run_recommendation(OfflineDataset& dataset) {
     for (size_t movie_index : ranked_movie_indices) {
         Ciphertext encrypted_score = sp.compute_encrypted_candidate_score(
             movie_index,
-            dataset,
-            batches,
+            packed_db,
             selection.encrypted_selection_masks,
-            galois_keys
+            runtime.galois_keys
         );
 
         const double score_sum = psp.decrypt_first_slot(encrypted_score);
@@ -544,7 +760,8 @@ void run_recommendation(OfflineDataset& dataset) {
 
         dataset.movies[movie_index].cf_score = cf_score;
         dataset.movies[movie_index].rerank_score = rerank_score;
-        dataset.movies[movie_index].final_score = 0.8 * cf_score + 0.2 * rerank_score;
+        dataset.movies[movie_index].final_score =
+            tuning.cf_weight * cf_score + tuning.rerank_weight * rerank_score;
     }
     auto t_aggregation_end = chrono::high_resolution_clock::now();
 
@@ -557,7 +774,13 @@ void run_recommendation(OfflineDataset& dataset) {
     cout << "[Info] active profile dim: " << active_profile.size() << '\n';
     cout << "[Info] synthetic users: " << dataset.synthetic_users.size()
          << " | selected neighbors: " << selection.selected_user_indices.size() << '\n';
+    cout << "[Info] users per packed batch: " << packed_db.users_per_batch << '\n';
+    cout << "[Info] packed DB cache: preloaded\n";
     cout << "[Info] encrypted candidates: " << ranked_movie_indices.size() << '\n';
+    cout << "[Info] tuning: top_l=" << tuning.top_neighbor_count
+         << ", candidate_limit=" << tuning.encrypted_candidate_limit
+         << ", cf_weight=" << tuning.cf_weight
+         << ", rerank_weight=" << tuning.rerank_weight << '\n';
 
     print_recommendations(dataset, ranked_movie_indices);
 

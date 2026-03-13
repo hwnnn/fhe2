@@ -28,6 +28,9 @@ struct SyntheticUserProfile {
 };
 
 struct OfflineDataset {
+    std::string movie_vectors_path;
+    std::string synthetic_profiles_path;
+    std::string synthetic_ratings_path;
     std::vector<Movie> movies;
     std::vector<SyntheticUserProfile> synthetic_users;
     std::vector<std::vector<double>> user_movie_ratings;

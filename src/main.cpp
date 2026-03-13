@@ -1,12 +1,12 @@
+#include "cf.hpp"
 #include "movie_loader.hpp"
 
 #include <filesystem>
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-void run_recommendation(OfflineDataset& dataset);
 
 namespace {
 
@@ -44,6 +44,13 @@ int main() {
         std::cout << "[Done] movie vectors: " << dataset.movies.size() << '\n';
         std::cout << "[Done] synthetic users: " << dataset.synthetic_users.size() << '\n';
         std::cout << "[Done] vector dim: " << dataset.vector_dim() << "\n\n";
+
+        std::cout << "[Load] prepacked offline DB를 메모리에 올리는 중입니다.\n";
+        const auto warmup_start = std::chrono::high_resolution_clock::now();
+        warmup_recommendation_runtime(dataset);
+        const auto warmup_end = std::chrono::high_resolution_clock::now();
+        const std::chrono::duration<double> warmup_time = warmup_end - warmup_start;
+        std::cout << "[Done] packed runtime warmup: " << warmup_time.count() << "s\n";
 
         update_user_rating(dataset.movies);
         print_rated_movies(dataset.movies);

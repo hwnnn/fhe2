@@ -4,10 +4,19 @@ project(fhe2 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_executable(fhe2_app
-    src/main.cpp
+set(FHE2_COMMON_SOURCES
     src/cf.cpp
     src/movie_loader.cpp
+)
+
+add_executable(fhe2_app
+    src/main.cpp
+    ${FHE2_COMMON_SOURCES}
+)
+
+add_executable(fhe2_prepack
+    src/prepack_main.cpp
+    ${FHE2_COMMON_SOURCES}
 )
 
 find_package(SEAL 4.1 REQUIRED)
@@ -32,3 +41,4 @@ if(NOT SEAL_TARGET)
 endif()
 
 target_link_libraries(fhe2_app PRIVATE ${SEAL_TARGET})
+target_link_libraries(fhe2_prepack PRIVATE ${SEAL_TARGET})

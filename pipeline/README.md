@@ -18,6 +18,14 @@ The offline pipeline always reads from the same Kaggle dataset:
 - file: `tmdb_top_rated_movies.csv`
 - default embedding model: `sentence-transformers/all-mpnet-base-v2`
 
+If a repository-root `.env` file exists, the pipeline loads it automatically before
+accessing Kaggle or Hugging Face. This uses `python-dotenv` when installed, and the
+intended place for Hugging Face credentials is `.env`.
+
+Accepted keys:
+- `HF_TOKEN=...`
+- `HUGGINGFACEHUB_API_TOKEN=...`
+
 ## Run Offline Pipeline
 ```bash
 python -m pipeline.preprocessing
@@ -38,6 +46,9 @@ Generated outputs:
 - `data/synthetic_user_profiles.csv`
 - `data/synthetic_user_ratings.csv`
 - `data/synthetic_user_summary.json`
+
+If `build/fhe2_prepack` is available, the preprocessing command also regenerates
+`data/prepacked_offline_db.bin` automatically at the end.
 
 ## Run EDA
 ```bash

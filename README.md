@@ -112,19 +112,46 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH=<SEAL_INSTALL_PREFIX>
 cmake --build build --config Release
 ```
 
-### 3) Run
+### 3) Offline Prepack
 
-먼저 오프라인 데이터 생성을 수행합니다.
+오프라인 산출물을 SEAL plaintext packed cache로 변환합니다. 이 단계는 추천 요청 직전에 실행하지 않고, 사전 작업으로 한 번 수행하는 것이 기준입니다.
+
+macOS/Linux:
+```bash
+./build/fhe2_prepack
+```
+
+Windows:
+```powershell
+.\build\Release\fhe2_prepack.exe
+```
+
+강제로 다시 만들고 싶으면 `--force`를 사용합니다.
+
+macOS/Linux:
+```bash
+./build/fhe2_prepack --force
+```
+
+### 4) Run
+
+권장 흐름은 오프라인 데이터 생성 후 prepack 생성입니다.
 
 ```bash
 python -m pipeline.preprocessing
+./build/fhe2_prepack
 ```
+
+`python -m pipeline.preprocessing`는 `build/fhe2_prepack` 실행 파일이 이미 존재하면 마지막 단계에서 `data/prepacked_offline_db.bin`도 자동으로 다시 생성합니다. 위 명령은 수동으로 prepack만 다시 만들고 싶을 때 유지하면 됩니다.
 
 실행 파일은 아래 파일들을 읽습니다.
 
 - `data/movie_vectors.csv`
 - `data/synthetic_user_profiles.csv`
 - `data/synthetic_user_ratings.csv`
+- `data/prepacked_offline_db.bin` (오프라인 prepack 결과)
+
+`data/prepacked_offline_db.bin`이 없거나 오래된 경우, 앱은 시작 시 자동으로 다시 만듭니다. 다만 첫 실행 시간을 줄이려면 권장대로 `./build/fhe2_prepack`을 먼저 실행하는 편이 낫습니다.
 
 macOS/Linux:
 ```bash

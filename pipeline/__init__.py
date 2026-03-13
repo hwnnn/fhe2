@@ -1,4 +1,7 @@
+from .env import load_project_env
 from .config import PipelineConfig
+
+load_project_env()
 
 __all__ = ["PipelineConfig", "run_preprocessing"]
 
