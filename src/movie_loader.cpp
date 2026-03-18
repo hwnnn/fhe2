@@ -1,3 +1,9 @@
+/*
+ * File: movie_loader.cpp
+ * Description:
+ *     CSV 파일에서 영화 벡터, Synthetic user 프로필, 평점 데이터를 파싱하고 로드합니다.
+ *     따옴표를 포함한 CSV 파싱, 벡터 읽기, 데이터 통합을 담당합니다.
+ */
 #include "movie_loader.hpp"
 
 #include <algorithm>
@@ -16,6 +22,7 @@ using namespace std;
 
 namespace {
 
+// CSV 라인을 따옴표를 고려하여 파싱합니다.
 vector<string> parse_quoted_csv_line(const string& line) {
     vector<string> tokens;
     string current;
@@ -41,6 +48,7 @@ vector<string> parse_quoted_csv_line(const string& line) {
     return tokens;
 }
 
+// 따옴표로 감싼 문자열에서 따옴표를 제거합니다.
 string strip_quotes(const string& value) {
     size_t start = 0;
     size_t end = value.size();
@@ -53,6 +61,7 @@ string strip_quotes(const string& value) {
     return value.substr(start, end - start);
 }
 
+// CSV 헤더 라인을 파싱하여 컬럼명 배열을 반환합니다.
 vector<string> parse_header(ifstream& file, const string& filename) {
     string header_line;
     if (!getline(file, header_line)) {
@@ -66,6 +75,7 @@ vector<string> parse_header(ifstream& file, const string& filename) {
     return header;
 }
 
+// 컬럼명 배열에서 컬럼명-索引 맵을 생성합니다.
 unordered_map<string, size_t> build_column_index(const vector<string>& header) {
     unordered_map<string, size_t> index;
     for (size_t i = 0; i < header.size(); ++i) {
@@ -74,6 +84,7 @@ unordered_map<string, size_t> build_column_index(const vector<string>& header) {
     return index;
 }
 
+// 컬럼명이 지정된 접두사+숫자 형식인지 확인합니다.
 bool is_numbered_vector_column(const string& column_name, const string& prefix) {
     if (column_name.rfind(prefix, 0) != 0) {
         return false;
@@ -88,6 +99,7 @@ bool is_numbered_vector_column(const string& column_name, const string& prefix) 
     );
 }
 
+// 특정 접두사로 시작하는 모든 벡터 컬럼의 인덱스를 찾습니다.
 vector<size_t> find_vector_columns(const vector<string>& header, const string& prefix) {
     vector<size_t> indices;
     for (size_t i = 0; i < header.size(); ++i) {
@@ -98,6 +110,7 @@ vector<size_t> find_vector_columns(const vector<string>& header, const string& p
     return indices;
 }
 
+// 문자열을 double로 파닱하며, 죤늤 시 기본값을 반환합니다.
 double parse_double_or_default(const string& raw_value, double default_value = 0.0) {
     if (raw_value.empty()) {
         return default_value;
@@ -109,6 +122,7 @@ double parse_double_or_default(const string& raw_value, double default_value = 0
     }
 }
 
+// 문자열을 size_t로 파닱하며, 죤늤 시 기본값을 반환합니다.
 size_t parse_size_or_default(const string& raw_value, size_t default_value = 0) {
     if (raw_value.empty()) {
         return default_value;
@@ -120,6 +134,7 @@ size_t parse_size_or_default(const string& raw_value, size_t default_value = 0) 
     }
 }
 
+// 영화 벡터 CSV 파일을 로드하여 Movie 리스트로 반환합니다.
 vector<Movie> load_movie_vectors_csv(
     const string& filename,
     unordered_map<string, size_t>& movie_id_to_index
@@ -189,6 +204,7 @@ vector<Movie> load_movie_vectors_csv(
     return movies;
 }
 
+// Synthetic user 프로필 CSV 파일을 로드합니다.
 vector<SyntheticUserProfile> load_synthetic_profiles_csv(
     const string& filename,
     unordered_map<string, size_t>& synthetic_user_id_to_index

@@ -1,3 +1,9 @@
+"""
+Module: config
+Description:
+    전처리 파이프라인의 모든 설정값을 정의합니다.
+    입출력 경로, 필수 컬럼, 모델 선택, 파라미터 등을 한 곳에서 관리합니다.
+"""
 from dataclasses import dataclass
 from pathlib import Path
 

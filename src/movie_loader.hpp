@@ -1,3 +1,9 @@
+/*
+ * File: movie_loader.hpp
+ * Description:
+ *     영화 벡터, Synthetic user 프로필, 평점 데이터를 로드하고 관리합니다.
+ *     Offline dataset 구체를 정의하고 데이터 로드 인터페이스를 제공합니다.
+ */
 #pragma once
 
 #include <cstddef>
@@ -43,11 +49,15 @@ struct OfflineDataset {
     }
 };
 
+// 영화 벡터, Synthetic user, 평점 CSV 파일들을 로드합니다.
 OfflineDataset load_offline_dataset(
     const std::string& movie_vectors_path,
     const std::string& synthetic_profiles_path,
     const std::string& synthetic_ratings_path
 );
 
+// 사용자 입력 평점을 바탕으로 영화 데이터를 업데이트합니다.
 void update_user_rating(std::vector<Movie>& movies);
+
+// 사용자가 평가한 영화 목록을 출력합니다.
 void print_rated_movies(const std::vector<Movie>& movies);

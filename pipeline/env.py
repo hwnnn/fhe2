@@ -1,3 +1,9 @@
+"""
+Module: env
+Description:
+    .env 파일에서 환경 변수를 로드합니다.
+    HuggingFace API 토큰 등의 설정값을 관리합니다.
+"""
 from __future__ import annotations
 
 import os
@@ -14,6 +20,7 @@ ENV_ALIASES = {
 }
 
 
+# .env 파일이 없을 때 수동으로 환경 변수를 파싱합니다.
 def _load_project_env_fallback(env_path: Path) -> bool:
     loaded = False
     for raw_line in env_path.read_text(encoding="utf-8").splitlines():
@@ -32,6 +39,7 @@ def _load_project_env_fallback(env_path: Path) -> bool:
     return loaded
 
 
+# .env 파일에서 환경 변수를 로드하고 alias를 설정합니다.
 def load_project_env() -> bool:
     env_path = Path(__file__).resolve().parents[1] / ".env"
     if not env_path.exists():

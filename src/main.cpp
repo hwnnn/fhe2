@@ -1,3 +1,9 @@
+/*
+ * File: main.cpp
+ * Description:
+ *     온라인 추천 애플리케이션의 진입점입니다.
+ *     Offline dataset 로드, prepacked database 초기화, 사용자 상호작용을 관리합니다.
+ */
 #include "cf.hpp"
 #include "movie_loader.hpp"
 
@@ -10,6 +16,7 @@
 
 namespace {
 
+// 후보 경로 목록 중 존재하는 경로를 찾습니다.
 std::string resolve_existing_path(const std::vector<std::string>& candidates) {
     namespace fs = std::filesystem;
     for (const auto& candidate : candidates) {
@@ -22,6 +29,7 @@ std::string resolve_existing_path(const std::vector<std::string>& candidates) {
 
 }  // namespace
 
+// 온라인 추천 시스템 메인 프로세스를 실행합니다.
 int main() {
     try {
         const std::string movie_vectors_path = resolve_existing_path({

@@ -1,3 +1,9 @@
+"""
+Module: pipeline
+Description:
+    전체 오프라인 전처리 파이프라인을 오케스트레이션합니다.
+    데이터 로드부터 Synthetic user 생성, Prepack 실행까지 9단계를 관리합니다.
+"""
 from __future__ import annotations
 
 import re
@@ -20,6 +26,7 @@ from .writer import (
 )
 
 
+# 시스템에서 fhe2_prepack 실행 파일의 경로를 찾습니다.
 def _resolve_prepack_executable() -> Path | None:
     repo_root = Path(__file__).resolve().parents[1]
     candidates = (
@@ -33,6 +40,7 @@ def _resolve_prepack_executable() -> Path | None:
     return None
 
 
+# fhe2_prepack 실행 파일을 실행하여 Packed offline cache를 생성합니다.
 def _run_offline_prepack() -> dict[str, str | bool]:
     executable = _resolve_prepack_executable()
     if executable is None:
@@ -62,6 +70,7 @@ def _run_offline_prepack() -> dict[str, str | bool]:
     }
 
 
+# 데이터 로드부터 Synthetic user 생성까지 전체 파이프라인을 실행합니다.
 def run_preprocessing(config: PipelineConfig = PipelineConfig()) -> pd.DataFrame:
     print("[1/9] Loading dataset ...")
     if config.kaggle_dataset:

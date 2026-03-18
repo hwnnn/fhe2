@@ -1,3 +1,9 @@
+"""
+Module: synthetic
+Description:
+    Taste prototype 기반으로 구조적인 Synthetic user를 생성합니다.
+    KMeans 클러스터링과 벡터 정규화를 통해 영화 선호도를 모델링합니다.
+"""
 from __future__ import annotations
 
 from collections import Counter
@@ -8,12 +14,14 @@ import pandas as pd
 from sklearn.cluster import KMeans
 
 
+# 각 행을 L2 norm으로 정규화합니다.
 def _normalize_rows(matrix: np.ndarray) -> np.ndarray:
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     safe_norms = np.where(norms == 0.0, 1.0, norms)
     return matrix / safe_norms
 
 
+# 벡터를 L2 norm으로 정규화합니다.
 def _normalize_vector(vector: np.ndarray) -> np.ndarray:
     norm = float(np.linalg.norm(vector))
     if norm == 0.0:
@@ -21,6 +29,7 @@ def _normalize_vector(vector: np.ndarray) -> np.ndarray:
     return vector / norm
 
 
+# KMeans를 이용하여 Taste prototype을 생성합니다.
 def _build_taste_prototypes(
     movie_vectors: np.ndarray,
     num_prototypes: int,
@@ -40,6 +49,7 @@ def _build_taste_prototypes(
     return centers.astype(np.float64, copy=False), labels
 
 
+# Prototype의 가중치를 샘플링합니다.
 def _sample_prototype_weights(
     rng: np.random.Generator,
     prototype_count: int,
@@ -56,6 +66,7 @@ def _sample_prototype_weights(
     return weights
 
 
+# Prototype 가중합과 노이즈를 통해 사용자 프로필을 생성합니다.
 def _build_user_profile(
     prototypes: np.ndarray,
     weights: np.ndarray,
@@ -73,6 +84,7 @@ def _build_user_profile(
     return normalized
 
 
+# 사용자의 선호도에 따라 평점을 부여할 영화 인덱스를 샘플링합니다.
 def _sample_rated_movie_indices(
     preferences: np.ndarray,
     rating_count: int,
@@ -113,6 +125,7 @@ def _sample_rated_movie_indices(
     return selected.astype(int, copy=False)
 
 
+# Synthetic user와 평점 데이터프레임을 생성합니다.
 def generate_synthetic_users(
     movie_df: pd.DataFrame,
     vector_columns: list[str],

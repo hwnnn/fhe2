@@ -1,3 +1,9 @@
+"""
+Module: preprocessing
+Description:
+    CLI 인터페이스를 제공하여 전처리 파이프라인을 커맨드라인에서 실행 가능하게 합니다.
+    커맨드라인 인자를 파싱하고 유효성을 검사한 후 파이프라인을 실행합니다.
+"""
 import argparse
 from pathlib import Path
 
@@ -15,6 +21,7 @@ load_project_env()
 DEFAULT_CONFIG = PipelineConfig()
 
 
+# 커맨드라인 인자를 파싱합니다.
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Offline preprocessing pipeline for the fixed TMDB Kaggle dataset."
@@ -52,6 +59,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# CLI 진입점으로 인자 검증 후 파이프라인을 실행합니다.
 def main() -> None:
     args = parse_args()
     if args.dim <= 0:

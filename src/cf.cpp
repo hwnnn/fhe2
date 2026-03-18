@@ -1,3 +1,9 @@
+/*
+ * File: cf.cpp
+ * Description:
+ *     협력 필터링 기반 추천 시스템을 구현합니다.
+ *     Prepacked database 구축, 암호화된 유사도 계산, 이웃 선택, 결과 집계를 수행합니다.
+ */
 #include "cf.hpp"
 
 #include <algorithm>
@@ -60,16 +66,19 @@ struct RecommendationRuntime {
 
 unique_ptr<RecommendationRuntime> g_runtime;
 
+// 64비트 정수를 바이너리 스트림에 씁니다.
 void write_u64(ostream& stream, uint64_t value) {
     stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
 }
 
+// 바이너리 스트림에서 64비트 정수를 읽습니다.
 uint64_t read_u64(istream& stream) {
     uint64_t value = 0;
     stream.read(reinterpret_cast<char*>(&value), sizeof(value));
     return value;
 }
 
+// Prepacked database를 바이너리 파일로 저장합니다.
 bool save_packed_offline_database(const PackedOfflineDatabase& packed_db) {
     ofstream out(kPackedDatabaseCachePath, ios::binary | ios::trunc);
     if (!out.is_open()) {
@@ -104,6 +113,7 @@ bool save_packed_offline_database(const PackedOfflineDatabase& packed_db) {
     return static_cast<bool>(out);
 }
 
+// Prepacked database 캐시 파일이 최신 데이터 파일을 기반으로 생성되었는지 확인합니다.
 bool packed_database_cache_is_current(const OfflineDataset& dataset) {
     namespace fs = std::filesystem;
     if (!fs::exists(kPackedDatabaseCachePath)) {
@@ -124,6 +134,7 @@ bool packed_database_cache_is_current(const OfflineDataset& dataset) {
     return true;
 }
 
+// CKKS 동형암호 사용을 위한 SEAL context를 생성합니다.
 shared_ptr<SEALContext> create_ckks_context() {
     EncryptionParameters parms(scheme_type::ckks);
     parms.set_poly_modulus_degree(8192);
@@ -131,6 +142,7 @@ shared_ptr<SEALContext> create_ckks_context() {
     return make_shared<SEALContext>(parms);
 }
 
+// 바이너리 캐시 파일에서 prepacked database를 로드합니다.
 bool load_packed_offline_database(
     const SEALContext& context,
     const OfflineDataset& dataset,
@@ -198,6 +210,7 @@ bool load_packed_offline_database(
     return static_cast<bool>(in);
 }
 
+// 벡터의 L2 norm을 계산합니다.
 double vector_norm(const vector<double>& values) {
     double accum = 0.0;
     for (double value : values) {
@@ -206,6 +219,7 @@ double vector_norm(const vector<double>& values) {
     return std::sqrt(accum);
 }
 
+// 벡터를 L2 norm으로 정규화합니다.
 vector<double> normalize_vector(const vector<double>& values) {
     const double norm = vector_norm(values);
     if (norm <= 0.0) {
@@ -219,6 +233,7 @@ vector<double> normalize_vector(const vector<double>& values) {
     return normalized;
 }
 
+// 두 벡터 사이의 코사인 유사도를 계산합니다.
 double cosine_similarity(const vector<double>& lhs, const vector<double>& rhs) {
     if (lhs.size() != rhs.size() || lhs.empty()) {
         return 0.0;
@@ -239,6 +254,7 @@ double cosine_similarity(const vector<double>& lhs, const vector<double>& rhs) {
     return dot / (std::sqrt(lhs_norm) * std::sqrt(rhs_norm));
 }
 
+// 주어진 값 이상의 가장 작은 2의 거듭제곱을 반환합니다.
 size_t next_power_of_two(size_t value) {
     size_t power = 1;
     while (power < value) {
@@ -247,6 +263,7 @@ size_t next_power_of_two(size_t value) {
     return power;
 }
 
+// 사용자가 평가한 영화의 인덱스 목록을 찾습니다.
 vector<size_t> find_rated_movie_indices(const vector<Movie>& movies) {
     vector<size_t> indices;
     for (size_t i = 0; i < movies.size(); ++i) {
@@ -257,6 +274,7 @@ vector<size_t> find_rated_movie_indices(const vector<Movie>& movies) {
     return indices;
 }
 
+// 사용자의 평가 기반으로 활성 사용자 프로필 벡터를 구축합니다.
 vector<double> build_active_user_profile(const vector<Movie>& movies) {
     const vector<size_t> rated_indices = find_rated_movie_indices(movies);
     if (rated_indices.empty()) {

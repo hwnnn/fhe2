@@ -1,3 +1,9 @@
+/*
+ * File: prepack_main.cpp
+ * Description:
+ *     Offline dataset을 기반으로 prepacked offline database를 생성합니다.
+ *     Synthetic profile과 rating을 SEAL packed plaintext로 변환하여 캐시합니다.
+ */
 #include "cf.hpp"
 #include "movie_loader.hpp"
 
@@ -10,6 +16,7 @@
 
 namespace {
 
+// 후보 경로 목록 중 존재하는 경로를 찾습니다.
 std::string resolve_existing_path(const std::vector<std::string>& candidates) {
     namespace fs = std::filesystem;
     for (const auto& candidate : candidates) {
@@ -22,6 +29,7 @@ std::string resolve_existing_path(const std::vector<std::string>& candidates) {
 
 }  // namespace
 
+// Prepacked offline database를 구축하는 prepack 프로세스입니다.
 int main(int argc, char* argv[]) {
     try {
         bool force_rebuild = false;

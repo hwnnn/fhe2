@@ -1,3 +1,11 @@
+/*
+ * File: example.cpp
+ * Description:
+ *     Microsoft SEAL library의 기본 사용 예제입니다.
+ *     BFV 동형암호 기법의 암호화, 연산, 복호화 과정을 보여줍니다.
+ *     (현재는 참고용 주석 처리 상태입니다.)
+ */
+
 //#include "seal/seal.h"
 //#include "gsl/span"
 //#include <iostream>

@@ -1,3 +1,9 @@
+"""
+Module: features
+Description:
+    원-핫 인코딩, SBERT 임베딩, MinMaxScaler 정규화를 통합하여 Feature matrix를 생성합니다.
+    언어, 텍스트, 수치형 특성을 결합하고 차원 정보를 통계로 제공합니다.
+"""
 from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,10 +22,12 @@ class FeatureStats:
     total_dim: int
 
 
+# 지정된 컬럼들을 데이터프레임에서 제거합니다.
 def drop_unnecessary_columns(df: pd.DataFrame, drop_columns: Iterable[str]) -> pd.DataFrame:
     return df.drop(columns=list(drop_columns), errors="ignore").copy()
 
 
+# 지정된 컬럼을 데이터프레임의 첫 번째 위치로 이동합니다.
 def move_column_to_front(df: pd.DataFrame, column_name: str) -> pd.DataFrame:
     if column_name not in df.columns:
         return df
@@ -28,6 +36,7 @@ def move_column_to_front(df: pd.DataFrame, column_name: str) -> pd.DataFrame:
     return df[cols]
 
 
+# sklearn 버전 호환성을 고려한 원-핫 인코더를 생성합니다.
 def _build_onehot_encoder() -> OneHotEncoder:
     try:
         return OneHotEncoder(sparse_output=False, handle_unknown="ignore")
@@ -35,6 +44,7 @@ def _build_onehot_encoder() -> OneHotEncoder:
         return OneHotEncoder(sparse=False, handle_unknown="ignore")
 
 
+# 제목과 개요를 결합한 임베딩용 텍스트를 생성합니다.
 def _build_embedding_text(
     df: pd.DataFrame,
     title_column: str,
@@ -46,6 +56,7 @@ def _build_embedding_text(
     return combined.tolist()
 
 
+# transformers 로깅을 일시적으로 억제하여 출력을 깔끔하게 유지합니다.
 @contextmanager
 def _quiet_transformers_model_load() -> None:
     try:
@@ -62,6 +73,7 @@ def _quiet_transformers_model_load() -> None:
         transformers_logging.set_verbosity(previous_verbosity)
 
 
+# 언어, 임베딩, 수치형 특성을 결합하여 Feature matrix를 생성합니다.
 def build_feature_matrix(
     df: pd.DataFrame,
     title_column: str,

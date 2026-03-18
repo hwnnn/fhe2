@@ -1,3 +1,9 @@
+"""
+Module: cleaning
+Description:
+    CSV 데이터의 결측치, 중복, 인코딩 오류, 잘못된 날짜 등의 품질 문제를 정제합니다.
+    정제 과정의 상세한 통계를 리포트로 반환합니다.
+"""
 from collections.abc import Iterable
 import re
 
@@ -11,6 +17,7 @@ NULL_LIKE_VALUES = {"null", "none", "nan", "na", "n/a", "<na>"}
 NUMERIC_ONLY_TITLE_RE = re.compile(r"^\d+(?:\.\d+)?$")
 
 
+# 필수 컬럼을 검증하고 여러 정제 규칙을 적용하여 데이터프레임을 정제합니다.
 def clean_dataframe(
     df: pd.DataFrame,
     required_columns: Iterable[str],

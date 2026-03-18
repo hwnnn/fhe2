@@ -1,3 +1,9 @@
+"""
+Module: eda
+Description:
+    원본 CSV 데이터에 대한 탐색적 데이터 분석(EDA)을 수행합니다.
+    결측치, 텍스트 품질, 중복, 숫자형 이상치 등을 분석하고 개선 권고사항을 제시합니다.
+"""
 from __future__ import annotations
 
 import argparse
@@ -32,10 +38,12 @@ DEFAULT_OUTPUT_DIR = Path("data")
 DEFAULT_OUTPUT_NAME = "eda_report"
 
 
+# 비율을 백분율로 계산합니다.
 def _pct(count: int, total: int) -> float:
     return round((count / total * 100.0), 2) if total > 0 else 0.0
 
 
+# 값을 Python 기본 자료형으로 변환합니다 (JSON 직렬화용).
 def _to_builtin(value: Any) -> Any:
     if hasattr(value, "item"):
         return value.item()
@@ -46,11 +54,13 @@ def _to_builtin(value: Any) -> Any:
     return value
 
 
+# 마스크를 만족하는 값들의 샘플을 추출합니다.
 def _sample_values(series: pd.Series, mask: pd.Series, limit: int) -> list[str]:
     values = series.loc[mask].astype(str).drop_duplicates().head(limit).tolist()
     return [v[:160] for v in values]
 
 
+# 컬럼별 결측치와 NULL-like 값들의 품질을 분석합니다.
 def _analyze_column_quality(df: pd.DataFrame, columns: list[str]) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     total = len(df)
@@ -75,6 +85,7 @@ def _analyze_column_quality(df: pd.DataFrame, columns: list[str]) -> dict[str, d
     return result
 
 
+# 텍스트 컬럼의 제어문자와 garbled text 비율을 분석합니다.
 def _analyze_text_quality(
     df: pd.DataFrame,
     text_columns: list[str],
@@ -119,6 +130,7 @@ def _analyze_text_quality(
     }
 
 
+# Full-row 중복, id 중복, title 중복 등을 분석합니다.
 def _analyze_duplicates(df: pd.DataFrame, id_column: str) -> dict[str, int]:
     report = {
         "full_row_duplicates": int(df.duplicated().sum()),
@@ -138,6 +150,7 @@ def _analyze_duplicates(df: pd.DataFrame, id_column: str) -> dict[str, int]:
     return report
 
 
+# 숫자로만 이루어진 제목들을 분석합니다.
 def _analyze_numeric_only_titles(
     df: pd.DataFrame, title_column: str, sample_size: int
 ) -> dict[str, Any]:
@@ -154,6 +167,7 @@ def _analyze_numeric_only_titles(
     }
 
 
+# 숫자형 컬럼의 변환 실패, 이상치를 분석합니다.
 def _analyze_numeric_columns(df: pd.DataFrame, numeric_columns: list[str]) -> dict[str, Any]:
     total = len(df)
     report: dict[str, Any] = {}
@@ -195,6 +209,7 @@ def _analyze_numeric_columns(df: pd.DataFrame, numeric_columns: list[str]) -> di
     return report
 
 
+# 릴리스 날짜 컬럼을 분석하고 invalid, future date를 확인합니다.
 def _analyze_release_date(df: pd.DataFrame, release_date_column: str) -> dict[str, Any]:
     if release_date_column not in df.columns:
         return {"exists": False}
@@ -216,6 +231,7 @@ def _analyze_release_date(df: pd.DataFrame, release_date_column: str) -> dict[st
     }
 
 
+# 언어 컬럼의 분포와 희귀 언어를 분석합니다.
 def _analyze_language_distribution(df: pd.DataFrame, language_column: str) -> dict[str, Any]:
     if language_column not in df.columns:
         return {"exists": False}
@@ -233,6 +249,7 @@ def _analyze_language_distribution(df: pd.DataFrame, language_column: str) -> di
     }
 
 
+# 텍스트 컬럼의 길이 분포를 분석합니다.
 def _analyze_text_length(df: pd.DataFrame, column_name: str) -> dict[str, Any]:
     if column_name not in df.columns:
         return {"exists": False}
@@ -248,6 +265,7 @@ def _analyze_text_length(df: pd.DataFrame, column_name: str) -> dict[str, Any]:
     }
 
 
+# EDA 분석 결과 기반 개선 권고사항을 생성합니다.
 def _build_recommendations(report: dict[str, Any]) -> list[str]:
     recs: list[str] = []
 
@@ -323,6 +341,7 @@ def _build_recommendations(report: dict[str, Any]) -> list[str]:
     return recs
 
 
+# DataFrame에 대한 전체 EDA 분석을 수행하여 종합 리포트를 생성합니다.
 def analyze_dataset(df: pd.DataFrame, config: PipelineConfig, sample_size: int = 5) -> dict[str, Any]:
     required_columns = list(config.required_columns)
     text_columns = list(config.text_columns_for_quality_check)
@@ -376,6 +395,7 @@ def analyze_dataset(df: pd.DataFrame, config: PipelineConfig, sample_size: int =
     return _to_builtin(report)
 
 
+# EDA 리포트를 읽기 좋은 텍스트 형식으로 변환합니다.
 def format_report(report: dict[str, Any]) -> str:
     lines: list[str] = []
     shape = report["shape"]
@@ -451,6 +471,7 @@ def format_report(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+# 커맨드라인 인자를 파싱합니다.
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="EDA for the fixed TMDB Kaggle dataset.")
     parser.add_argument(
@@ -467,6 +488,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# EDA를 실행하고 리포트를 생성하여 JSON 파일로 저장합니다.
 def main() -> None:
     args = parse_args()
     config = PipelineConfig(
