@@ -122,7 +122,7 @@ C++ `fhe2_app`이 담당합니다.
 - Python 3.10+
 - CMake 3.16+
 - C++17 지원 컴파일러
-- Microsoft SEAL 4.1.x
+- Microsoft SEAL 4.1 이상 (4.3에서 동작 확인)
 
 ## Python 의존성 설치
 
@@ -162,6 +162,7 @@ cmake --build build --config Release
 
 - `build/fhe2_app`
 - `build/fhe2_prepack`
+- `build/fhe2_bench`
 
 Windows에서는 보통 `build/Release/` 아래에 생성됩니다.
 
@@ -280,7 +281,7 @@ Windows:
 >
 > Output
 > `The Color Purple`, `Emancipation`, `American Beauty` 등이 상위 추천으로 반환되고,
-> online latency는 대략 `2~3초대`로 측정됩니다.
+> online latency는 대략 `2초대`로 측정됩니다.
 
 예시 로그:
 
@@ -291,7 +292,7 @@ Windows:
 [Done] vector dim: 32
 
 [Load] prepacked offline DB를 메모리에 올리는 중입니다.
-[Done] packed runtime warmup: 3.82975s
+[Done] packed runtime warmup: 2.04771s
 
 [User] 시청한 영화 평점을 입력합니다.
 평가할 영화 제목 입력 (종료:q): The Shawshank Redemption
@@ -304,17 +305,23 @@ Windows:
 [Info] users per packed batch: 512
 [Info] packed DB cache: preloaded
 [Info] encrypted candidates: 300
+[Info] tuning: top_l=32, candidate_limit=300, cf_weight=0.75, rerank_weight=0.25
 
 [Recommendation] 상위 추천 결과
-1. The Color Purple | final=0.690758 | cf=0.634969 | rerank=0.858122
-2. Emancipation | final=0.616609 | cf=0.534954 | rerank=0.861575
-3. American Beauty | final=0.592417 | cf=0.511912 | rerank=0.833935
+1. The Color Purple | final=0.714939 | cf=0.667211 | rerank=0.858122
+2. Emancipation | final=0.64677 | cf=0.575168 | rerank=0.861575
+3. American Beauty | final=0.599616 | cf=0.521509 | rerank=0.833935
 
-[Timing] similarity: 0.153365s
-[Timing] selection: 0.00706567s
-[Timing] aggregation: 2.59494s
-[Timing] total online latency: 2.75703s
+[Timing] similarity: 0.0825726s
+[Timing] selection: 0.00249512s
+[Timing] aggregation: 2.21271s
+[Timing] total online latency: 2.29878s
 ```
+
+같은 입력에 대해서는 매 실행 같은 결과가 나옵니다.
+CKKS는 근사 연산이라 scale이 충분하지 않으면 결과가 노이즈에 흔들리는데,
+이 프로젝트는 그 값을 `2^40`으로 잡아 평문으로 계산한 정답과 일치하는 순위를 냅니다.
+(관련 이슈: [trouble_shooting.md](./docs/trouble_shooting.md) 6번)
 
 ## 이 README를 읽은 뒤 바로 해보는 최소 경로
 
@@ -337,14 +344,38 @@ python -m pipeline.preprocessing
 
 - `src/main.cpp`: 추천 앱 진입점
 - `src/prepack_main.cpp`: prepack 전용 실행 파일 진입점
+- `src/bench_main.cpp`: packed / unpacked 비교 측정 및 정확도 검증
 - `src/cf.cpp`: CKKS 기반 similarity, selection mask aggregation, runtime warmup
 - `src/movie_loader.cpp`: 오프라인 CSV 로더
 - `pipeline/preprocessing.py`: 오프라인 전처리 CLI
 - `pipeline/eda.py`: EDA CLI
 
+## 데이터 패킹은 실제로 얼마나 이득인가
+
+`fhe2_bench`는 같은 데이터와 같은 CKKS 파라미터 위에서 두 가지 레이아웃을 나란히 돌립니다.
+
+- `unpacked`: synthetic user 1명당 암호문 1개 (패킹 적용 이전 방식)
+- `packed`: 차원 1개당 암호문 1개, 사용자를 슬롯 축으로 배치 (현재 방식)
+
+```bash
+./build/fhe2_bench
+```
+
+측정 결과(영화 9,771편 · synthetic user 512명 · 후보 300편 기준):
+
+| 단계 | unpacked | packed | 개선 |
+| ------ | ------ | ------ | ------ |
+| similarity | 0.33초 (동형곱 512회) | 0.07초 (동형곱 32회) | 4.5배 |
+| aggregation | 85.6초 (동형곱 153,600회) | 1.95초 (동형곱 300회 + 회전 2,700회) | 43.9배 |
+| **온라인 합계** | **86.0초** | **2.0초** | **42.5배** |
+
+두 방식 모두 평문으로 계산한 정답과 같은 TOP-20 순위를 냅니다. 즉 같은 답을 더 빨리 냅니다.
+
+`--scale=30`을 주면 rescale 이후 남는 scale이 부족해 추천 순위가 실행마다 흔들리는 상태를 재현할 수 있습니다.
+
 ## 문제 해결
 
-트러블슈팅은 [trouble_shooting.md](./trouble_shooting.md)에서 확인할 수 있습니다.
+트러블슈팅은 [trouble_shooting.md](./docs/trouble_shooting.md)에서 확인할 수 있습니다.
 
 ## 관련 링크
 

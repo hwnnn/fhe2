@@ -101,3 +101,51 @@
 ### 결과
 
 - `-Wunqualified-std-cast-call` 경고가 제거됨.
+
+## 6) 같은 영화를 입력해도 추천 순위가 실행마다 달라짐 (CKKS scale 부족)
+
+### 원인
+
+- `cf.cpp`의 CKKS scale이 `2^30`이었음.
+- `coeff_modulus`의 데이터 소수가 40비트이므로, 곱셈 후 rescale하면 scale은 `scale^2 / 2^40`로 돌아온다.
+  - `2^30`이면 rescale 이후 `2^20`만 남는다.
+- CKKS는 근사 연산이라 scale이 암호문 노이즈보다 충분히 크지 않으면 결과가 노이즈에 파묻힌다.
+- 그 결과 유사도와 집계 값에 큰 오차가 실렸고, CF 점수 순서가 흔들려 추천 순위가 매번 바뀌었다.
+
+### 과정
+
+1. 암호 연산 결과를 평문으로 계산한 정답과 대조하는 벤치마크(`src/bench_main.cpp`)를 작성.
+2. scale을 바꿔가며 오차와 TOP-20 순위를 측정.
+
+   | scale | 유사도 오차 | 집계 오차 | TOP-20 중 순위가 어긋난 자리 |
+   | ------ | ------ | ------ | ------ |
+   | `2^30` | 3.4e-2 | 3.9e-1 | 6 ~ 10개 (실행마다 다름) |
+   | `2^35` | 3.3e-5 | 3.4e-4 | - |
+   | `2^40` | 3.9e-8 | 1.2e-6 | 0개 |
+
+3. `kScale`을 `2^40`으로 변경. 연산 속도 손해는 없었다.
+4. `prepacked_offline_db.bin` 캐시는 특정 scale로 인코딩된 평문을 담고 있는데,
+   기존 staleness 검사가 파일 수정 시각만 봐서 scale이 바뀌어도 옛 캐시를 그대로 재사용했다.
+   캐시 헤더에 scale을 기록하고 매직을 `FHE2PDB2`로 올려, 불일치 시 캐시를 거부하고 다시 만들도록 수정.
+
+### 결과
+
+- 같은 입력에 대해 매 실행 동일한 추천 결과가 나온다.
+- 암호 연산 결과가 평문 정답과 일치한다 (TOP-20 순위 동일).
+
+## 7) SEAL 4.3 환경에서 CMake configure 실패
+
+### 원인
+
+- `find_package(SEAL 4.1 REQUIRED)`로 버전을 고정하고 있었음.
+- SEAL의 config는 마이너 버전이 다르면 요청을 거부하므로, SEAL 4.3.2가 설치된 환경에서
+  `The version found is not compatible with the version requested`로 실패했다.
+
+### 과정
+
+1. `find_package(SEAL REQUIRED)`로 바꿔 설치된 버전을 받아들이도록 함.
+2. 최소 버전(4.1) 검사는 `SEAL_VERSION`으로 직접 수행.
+
+### 결과
+
+- SEAL 4.1과 4.3 모두에서 configure/build가 동작한다.

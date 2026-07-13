@@ -68,7 +68,7 @@ struct OfflineDataset {
 ### 구현 파일 (Implementation)
 
 #### [cf.cpp](src/cf.cpp) - 핵심 알고리즘 구현
-**크기**: ~1000+ 라인  
+**크기**: 약 830 라인  
 **목적**: Microsoft SEAL를 사용한 암호화된 협력 필터링 계산
 
 **주요 내부 구조**:
@@ -144,7 +144,7 @@ struct OfflineDataset {
 **출력 예**:
 ```
 [Load] 오프라인 산출물을 읽는 중입니다.
-[Done] movie vectors: 4903
+[Done] movie vectors: 9771
 [Done] synthetic users: 512
 [Done] vector dim: 32
 [Load] prepacked offline DB를 메모리에 올리는 중입니다.
@@ -165,6 +165,24 @@ struct OfflineDataset {
 2. resolve_existing_path() → CSV 파일 경로 확인
 3. load_offline_dataset()  → 데이터 로드
 4. build_prepacked_database(force_rebuild) → Database 구축 및 캐시 저장
+```
+
+---
+
+#### [bench_main.cpp](src/bench_main.cpp)
+**목적**: 데이터 패킹의 효과와 CKKS scale이 정확도에 미치는 영향을 재현 가능하게 측정
+
+**측정 방식**: 같은 데이터, 같은 CKKS 파라미터, 같은 신뢰 가정(SP는 비밀키 없음) 위에서
+사용자 1명당 암호문 1개를 쓰는 `unpacked` 레이아웃과 현재의 `packed` 레이아웃을 나란히 실행하고,
+두 결과를 평문으로 계산한 정답과 각각 대조한다.
+
+**실행 인자**:
+- `--scale=N`: CKKS scale을 `2^N`으로 지정 (기본 40, `cf.cpp`와 동일)
+- `--skip-unpacked-agg`: unpacked 집계(약 90초)를 건너뜀
+
+**실행**:
+```bash
+./build/fhe2_bench
 ```
 
 ---
@@ -285,7 +303,13 @@ cd /path/to/fhe2
 - **공개키 암호화 (SEAL CKKS)**:
   - Poly degree: 8192 (4096개 slot)
   - Coeff modulus: [60, 40, 40, 60] bits
-  - Scale: $2^{30}$ (고정소수점 표현)
+  - Scale: $2^{40}$ (고정소수점 표현)
+
+  데이터 소수가 40비트이므로 곱셈 후 rescale하면 scale은 `scale^2 / 2^40`로 돌아온다.
+  즉 $2^{40}$이어야 rescale 이후에도 $2^{40}$이 유지된다.
+  $2^{30}$을 쓰면 rescale 이후 $2^{20}$만 남아 암호문 노이즈에 파묻히고,
+  그 결과 같은 입력에도 추천 순위가 실행마다 달라진다.
+  ([trouble_shooting.md](trouble_shooting.md) 6번 항목 참고)
 
 - **유사도 계산**:
   ```
@@ -297,14 +321,16 @@ cd /path/to/fhe2
 
 - **이웃 선택**:
   - Top-32 synthetic user 선택 (유사도 기준)
-  - 각 이웃의 평점을 weighted average로 집계
+  - 선택 마스크와 packed rating block을 곱해 이웃들의 평점 합을 암호문 안에서 구하고,
+    이웃 수로 나눠 평균을 낸다
 
 - **추천 점수**:
   ```
   final_score = 0.75 × cf_score + 0.25 × rerank_score
-  
-  - cf_score: synthetic user의 평점 기반
-  - rerank_score: 영화의 인기도 및 투표 점수
+
+  - cf_score    : 선택된 synthetic neighbor들의 해당 영화 평점 평균 (암호 연산으로 집계)
+  - rerank_score: active user profile과 영화 벡터의 코사인 유사도를 [0, 1]로 옮긴 값
+                  0.5 × (cosine + 1)
   ```
 
 ---
@@ -326,11 +352,27 @@ struct RecommendationTuning {
 
 | 항목 | 값 |
 |------|-----|
-| 영화 개수 | ~4,900개 |
+| 영화 개수 | 9,771개 |
 | Synthetic user | 512개 |
 | 벡터 차원 | 32차원 |
-| 예상 암호화 연산 시간 | 수십 초 (복잡도 O(users × movies)) |
-| Prepacked DB 캐시 크기 | ~200-500MB |
+| 암호 후보 영화 수 | 300개 |
+| 온라인 추천 latency | 약 2.0 ~ 2.3초 (similarity 0.08초 / selection 0.002초 / aggregation 약 2.0초) |
+| Prepack 소요 시간 | 약 8초 |
+| Prepacked DB 캐시 크기 | 약 1.2GB |
+
+### packed / unpacked 비교 (`fhe2_bench` 실측)
+
+같은 데이터와 같은 CKKS 파라미터에서 사용자 1명당 암호문 1개를 쓰는 unpacked 레이아웃과 비교한 결과다.
+
+| 단계 | unpacked | packed | 개선 |
+| ------ | ------ | ------ | ------ |
+| Similarity (512명) | 0.33초 (동형곱 512회) | 0.07초 (동형곱 32회) | 4.5배 |
+| Aggregation (300편) | 85.6초 (동형곱 153,600회) | 1.95초 (동형곱 300회 + 회전 2,700회) | 43.9배 |
+| **온라인 합계** | **86.0초** | **2.0초** | **42.5배** |
+| 동형 곱셈 총횟수 | 154,112회 | 332회 | 464배 감소 |
+| Prepack 평문 개수 | 5,002,752개 | 9,771개 | 512배 감소 |
+
+두 레이아웃의 결과는 평문으로 계산한 정답과 일치한다 (오차 1e-6 이하, TOP-20 순위 동일).
 
 ---
 

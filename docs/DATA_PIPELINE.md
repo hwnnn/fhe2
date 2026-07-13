@@ -98,10 +98,10 @@ cleaned_df, report = clean_dataframe(
 | **중복 ID** | ✓ | `id` column 중복 (첫 건만 유지) |
 | **전체 중복** | ✓ | 모든 column이 동일 (첫 건만 유지) |
 
-**제거 통계 출력**:
+**제거 통계 출력** (현재 데이터셋 실제 값, 10,000행 → 9,771행):
 ```
-[Info] Removed rows: 12 (null=3, null_like=2, blank=1, control_normalized=1, 
-                       invalid_date=2, dup_id=2, full_dup=1)
+[Info] Removed rows: 229 (null=2, null_like=0, blank=0, control_normalized=3,
+                        invalid_date=2, dup_id=227, full_dup=213)
 ```
 
 ---
@@ -156,7 +156,7 @@ featured_df, feature_matrix, feature_stats = build_feature_matrix(
    language_onehot = encoder.fit_transform(working[["original_language"]])
    # 출력: 각 language별 binary feature
    ```
-   - 차원: `n_languages` (예: 50개 언어 → 50D)
+   - 차원: `n_languages` (현재 데이터셋 기준 48개 언어 → 48D)
 
 2. **Title + Overview (SBERT 임베딩)**
    ```python
@@ -186,13 +186,13 @@ featured_df, feature_matrix, feature_stats = build_feature_matrix(
 4. **Feature 결합**
    ```python
    feature_matrix = np.hstack([language_onehot, text_embeddings, normalized_numeric])
-   # 최종 차원: language(e.g., 50) + embedding(768) + numeric(2) = 820D
+   # 최종 차원: language(48) + embedding(768) + numeric(2) = 818D
    ```
 
 **출력 통계**:
 ```
-[Info] Feature matrix shape: (4903, 820) 
-       (one-hot=50, embedding=768, numeric=2)
+[Info] Feature matrix shape: (9771, 818)
+       (one-hot=48, embedding=768, numeric=2)
 ```
 
 ---
@@ -211,16 +211,16 @@ reduced_vectors, effective_dim = reduce_dimension_with_pca(
 ```python
 # pipeline/reduction.py
 pca = PCA(n_components=32, random_state=42)
-reduced_vectors = pca.fit_transform(feature_matrix)  # (4903, 32)
+reduced_vectors = pca.fit_transform(feature_matrix)  # (9771, 32)
 ```
 
-**목적**: 
-- 원본 820D → 32D로 축소
-- 계산 복잡도 감소 및 HE 패킹 효율성 개선
+**목적**:
+- 원본 818D → 32D로 축소
+- 이 시스템에서는 벡터 차원이 곧 암호문 개수이므로, 차원 축소가 그대로 암호 연산 비용 감소로 이어진다
 
 **출력**:
 ```
-[Info] Reduced vectors shape: (4903, 32)
+[Info] Reduced vectors shape: (9771, 32)
 ```
 
 ---
@@ -246,7 +246,7 @@ id,title,original_language,overview,release_date,popularity,vote_average,v0,v1,v
 278,The Dark Knight,en,"When the menace known as...",2008-07-18,94.2,8.5,-0.234,0.567,...
 ```
 
-- **행 수**: 정제 후 영화 개수 (약 4,900개)
+- **행 수**: 정제 후 영화 개수 (9,771개)
 - **열 수**: 7개 기본 column + 32개 벡터 = 39개
 
 #### 3.2 Synthetic User 생성 및 저장
