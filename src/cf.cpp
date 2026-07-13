@@ -29,8 +29,17 @@ using namespace seal;
 namespace {
 
 constexpr size_t kPrintedRecommendationCount = 20;
-constexpr double kScale = 1073741824.0;  // 2^30
+
+// CKKS scale.
+// coeff_modulus의 데이터 소수가 40비트이므로 곱셈 후 rescale하면 scale은 (kScale^2 / 2^40)로 돌아온다.
+// kScale이 2^30이면 rescale 이후 2^20만 남아 암호문 노이즈에 파묻히고,
+// 그 결과 같은 입력에도 추천 순위가 실행마다 달라진다. 2^40이어야 rescale 후에도 2^40이 유지된다.
+constexpr double kScale = 1099511627776.0;  // 2^40
+
 const char* kPackedDatabaseCachePath = "data/prepacked_offline_db.bin";
+
+// 캐시 포맷 식별자. 인코딩 규칙(특히 scale)이 바뀌면 반드시 올린다.
+const char* kPackedDatabaseMagic = "FHE2PDB2";
 
 struct RecommendationTuning {
     size_t top_neighbor_count = 32;
@@ -78,6 +87,18 @@ uint64_t read_u64(istream& stream) {
     return value;
 }
 
+// double을 바이너리 스트림에 씁니다.
+void write_double(ostream& stream, double value) {
+    stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+// 바이너리 스트림에서 double을 읽습니다.
+double read_double(istream& stream) {
+    double value = 0.0;
+    stream.read(reinterpret_cast<char*>(&value), sizeof(value));
+    return value;
+}
+
 // Prepacked database를 바이너리 파일로 저장합니다.
 bool save_packed_offline_database(const PackedOfflineDatabase& packed_db) {
     ofstream out(kPackedDatabaseCachePath, ios::binary | ios::trunc);
@@ -85,7 +106,8 @@ bool save_packed_offline_database(const PackedOfflineDatabase& packed_db) {
         return false;
     }
 
-    out.write("FHE2PDB1", 8);
+    out.write(kPackedDatabaseMagic, 8);
+    write_double(out, kScale);
     write_u64(out, static_cast<uint64_t>(packed_db.users_per_batch));
     write_u64(out, static_cast<uint64_t>(packed_db.profile_batches.size()));
     write_u64(out, static_cast<uint64_t>(packed_db.movie_rating_blocks.size()));
@@ -159,7 +181,13 @@ bool load_packed_offline_database(
 
     char magic[8];
     in.read(magic, 8);
-    if (string(magic, 8) != "FHE2PDB1") {
+    if (string(magic, 8) != string(kPackedDatabaseMagic, 8)) {
+        return false;
+    }
+
+    // 캐시의 평문은 특정 scale로 인코딩되어 있다. 지금 쓰는 scale과 다르면 그대로 쓸 수 없다.
+    // (파일 시각만 보면 이 불일치를 잡지 못한다.)
+    if (read_double(in) != kScale) {
         return false;
     }
 
