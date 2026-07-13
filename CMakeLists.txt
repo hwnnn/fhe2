@@ -19,7 +19,14 @@ add_executable(fhe2_prepack
     ${FHE2_COMMON_SOURCES}
 )
 
-find_package(SEAL 4.1 REQUIRED)
+# SEAL의 config는 마이너 버전이 다르면 요청을 거부한다.
+# 버전을 고정하면 4.3 등 상위 마이너가 설치된 환경에서 configure가 실패하므로,
+# 설치된 버전을 받아들이고 최소 버전만 직접 검사한다.
+find_package(SEAL REQUIRED)
+
+if(DEFINED SEAL_VERSION AND SEAL_VERSION VERSION_LESS 4.1)
+    message(FATAL_ERROR "Microsoft SEAL 4.1 or newer is required, but found ${SEAL_VERSION}.")
+endif()
 
 set(SEAL_CANDIDATE_TARGETS
     SEAL::seal
